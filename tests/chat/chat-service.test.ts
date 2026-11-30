@@ -319,6 +319,7 @@ describe("chat service", () => {
 			expect(record).toHaveBeenCalledExactlyOnceWith({
 				userId: 5,
 				usage: completion().usage,
+				tier: "paid",
 			});
 		});
 

@@ -29,8 +29,8 @@ describe("parseEnv", () => {
 		expect(config.databaseUrl).toBe(validEnv.DATABASE_URL);
 	});
 
-	it("defaults the free weekly request limit to 50", () => {
-		expect(parseEnv(validEnv).freeWeeklyRequests).toBe(50);
+	it("defaults the free weekly request limit to 30", () => {
+		expect(parseEnv(validEnv).freeWeeklyRequests).toBe(30);
 	});
 
 	it("reads the free weekly request limit from FREE_WEEKLY_REQUESTS", () => {
@@ -127,10 +127,12 @@ describe("parseEnv", () => {
 	it("defaults the chat settings", () => {
 		const config = parseEnv(validEnv);
 
-		expect(config.claudeModel).toBe("claude-sonnet-5-5");
+		expect(config.paidModel).toBe("claude-sonnet-5-5");
+		expect(config.freeModel).toBe("claude-haiku-5-5");
 		expect(config.maxOutputTokens).toBe(4000);
 		expect(config.maxInputChars).toBe(4000);
 		expect(config.historyMaxMessages).toBe(20);
+		expect(config.freeHistoryMaxMessages).toBe(3);
 		expect(config.systemPrompt).toBe(
 			"You are a helpful assistant. Answer in plain text without markdown.",
 		);
@@ -139,14 +141,18 @@ describe("parseEnv", () => {
 	it("reads the chat settings from the environment", () => {
 		const config = parseEnv({
 			...validEnv,
-			CLAUDE_MODEL: "claude-haiku-5-5",
+			PAID_MODEL: "paid-model",
+			FREE_MODEL: "free-model",
+			FREE_HISTORY_MAX_MESSAGES: "2",
 			CLAUDE_MAX_OUTPUT_TOKENS: "500",
 			MAX_INPUT_CHARS: "100",
 			HISTORY_MAX_MESSAGES: "4",
 			SYSTEM_PROMPT: "Be brief.",
 		});
 
-		expect(config.claudeModel).toBe("claude-haiku-5-5");
+		expect(config.paidModel).toBe("paid-model");
+		expect(config.freeModel).toBe("free-model");
+		expect(config.freeHistoryMaxMessages).toBe(2);
 		expect(config.maxOutputTokens).toBe(500);
 		expect(config.maxInputChars).toBe(100);
 		expect(config.historyMaxMessages).toBe(4);
@@ -160,7 +166,9 @@ describe("parseEnv", () => {
 		["MAX_INPUT_CHARS", " 5"],
 		["MAX_INPUT_CHARS", "5 "],
 		["HISTORY_MAX_MESSAGES", "0"],
-		["CLAUDE_MODEL", ""],
+		["PAID_MODEL", ""],
+		["FREE_MODEL", ""],
+		["FREE_HISTORY_MAX_MESSAGES", "0"],
 		["SYSTEM_PROMPT", ""],
 	])("rejects %s=%s", (name, value) => {
 		expect(() => parseEnv({ ...validEnv, [name]: value })).toThrowError(
@@ -168,44 +176,62 @@ describe("parseEnv", () => {
 		);
 	});
 
-	it("defaults to placeholder pricing with a 50 percent margin", () => {
+	it("defaults to the Sonnet 5.5 and Haiku 5.5 list prices with a 50 percent margin", () => {
 		const config = parseEnv(validEnv);
 
-		expect(config.rates).toEqual({
+		expect(config.paidRates).toEqual({
 			inputPerMillion: 2_000_000,
 			outputPerMillion: 10_000_000,
 			cacheWritePerMillion: 2_500_000,
-			cacheReadPerMillion: 200_000,
+			cacheReadPerMillion: 100_000,
+		});
+		expect(config.freeRates).toEqual({
+			inputPerMillion: 100_000,
+			outputPerMillion: 500_000,
+			cacheWritePerMillion: 125_000,
+			cacheReadPerMillion: 10_000,
 		});
 		expect(config.marginPercent).toBe(50);
 	});
 
-	it("reads rates and margin from the environment, allowing zero", () => {
+	it("reads both models' rates and the margin from the environment, allowing zero", () => {
 		const config = parseEnv({
 			...validEnv,
-			PRICE_INPUT_CREDITS_PER_MTOK: "1",
-			PRICE_OUTPUT_CREDITS_PER_MTOK: "2",
-			PRICE_CACHE_WRITE_CREDITS_PER_MTOK: "3",
-			PRICE_CACHE_READ_CREDITS_PER_MTOK: "0",
+			PAID_PRICE_INPUT_CREDITS_PER_MTOK: "11",
+			PAID_PRICE_OUTPUT_CREDITS_PER_MTOK: "22",
+			PAID_PRICE_CACHE_WRITE_CREDITS_PER_MTOK: "33",
+			PAID_PRICE_CACHE_READ_CREDITS_PER_MTOK: "0",
+			FREE_PRICE_INPUT_CREDITS_PER_MTOK: "44",
+			FREE_PRICE_OUTPUT_CREDITS_PER_MTOK: "55",
+			FREE_PRICE_CACHE_WRITE_CREDITS_PER_MTOK: "66",
+			FREE_PRICE_CACHE_READ_CREDITS_PER_MTOK: "77",
 			MARGIN_PERCENT: "0",
 		});
 
-		expect(config.rates).toEqual({
-			inputPerMillion: 1,
-			outputPerMillion: 2,
-			cacheWritePerMillion: 3,
+		expect(config.paidRates).toEqual({
+			inputPerMillion: 11,
+			outputPerMillion: 22,
+			cacheWritePerMillion: 33,
 			cacheReadPerMillion: 0,
+		});
+		expect(config.freeRates).toEqual({
+			inputPerMillion: 44,
+			outputPerMillion: 55,
+			cacheWritePerMillion: 66,
+			cacheReadPerMillion: 77,
 		});
 		expect(config.marginPercent).toBe(0);
 	});
 
-	it.each([
-		"PRICE_INPUT_CREDITS_PER_MTOK",
-		"PRICE_OUTPUT_CREDITS_PER_MTOK",
-		"PRICE_CACHE_WRITE_CREDITS_PER_MTOK",
-		"PRICE_CACHE_READ_CREDITS_PER_MTOK",
-		"MARGIN_PERCENT",
-	])("rejects a negative or fractional %s", (name) => {
+	it.each(
+		["PAID_PRICE", "FREE_PRICE"]
+			.flatMap((prefix) =>
+				["INPUT", "OUTPUT", "CACHE_WRITE", "CACHE_READ"].map(
+					(kind) => `${prefix}_${kind}_CREDITS_PER_MTOK`,
+				),
+			)
+			.concat("MARGIN_PERCENT"),
+	)("rejects a negative or fractional %s", (name) => {
 		expect(() => parseEnv({ ...validEnv, [name]: "-1" })).toThrowError(name);
 		expect(() => parseEnv({ ...validEnv, [name]: "1.5" })).toThrowError(name);
 		expect(() => parseEnv({ ...validEnv, [name]: "1e3" })).toThrowError(name);

@@ -10,6 +10,19 @@ const usage: Usage = {
 	cacheReadInputTokens: 0,
 };
 
+const PAID_RATES = {
+	inputPerMillion: 2_000_000,
+	outputPerMillion: 10_000_000,
+	cacheWritePerMillion: 0,
+	cacheReadPerMillion: 0,
+};
+const FREE_RATES = {
+	inputPerMillion: 100_000,
+	outputPerMillion: 500_000,
+	cacheWritePerMillion: 0,
+	cacheReadPerMillion: 0,
+};
+
 const setup = () => {
 	const recordUsage = vi.fn<CreditLedger["recordUsage"]>(async () => ({
 		charged: 0n,
@@ -17,12 +30,9 @@ const setup = () => {
 	const ledger: Pick<CreditLedger, "recordUsage"> = { recordUsage };
 	const billing = createBilling({
 		ledger,
-		model: "the-model",
-		rates: {
-			inputPerMillion: 2_000_000,
-			outputPerMillion: 10_000_000,
-			cacheWritePerMillion: 0,
-			cacheReadPerMillion: 0,
+		models: {
+			paid: { model: "paid-model", rates: PAID_RATES },
+			free: { model: "free-model", rates: FREE_RATES },
 		},
 		marginPercent: 50,
 		ownerIds: [7],
@@ -31,24 +41,38 @@ const setup = () => {
 };
 
 describe("billing", () => {
-	it("records usage priced with the margin as billable for a normal user", async () => {
+	it("records a paid request with the paid model's price and the margin, as billable", async () => {
 		const { billing, recordUsage } = setup();
 
-		await billing.record({ userId: 1, usage });
+		await billing.record({ userId: 1, usage, tier: "paid" });
 
 		expect(recordUsage).toHaveBeenCalledWith({
 			userId: 1,
-			model: "the-model",
+			model: "paid-model",
 			usage,
 			cost: 10_500n,
 			billable: true,
 		});
 	});
 
+	it("records a free request with the free model's upstream price, without margin and never billable", async () => {
+		const { billing, recordUsage } = setup();
+
+		await billing.record({ userId: 1, usage, tier: "free" });
+
+		expect(recordUsage).toHaveBeenCalledWith({
+			userId: 1,
+			model: "free-model",
+			usage,
+			cost: 350n,
+			billable: false,
+		});
+	});
+
 	it("records usage for an owner without charging", async () => {
 		const { billing, recordUsage } = setup();
 
-		await billing.record({ userId: 7, usage });
+		await billing.record({ userId: 7, usage, tier: "paid" });
 
 		expect(recordUsage).toHaveBeenCalledWith(
 			expect.objectContaining({ userId: 7, billable: false }),

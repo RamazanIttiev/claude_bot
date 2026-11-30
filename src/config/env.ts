@@ -74,16 +74,22 @@ const envSchema = z.object({
 	DATABASE_URL: z.string().min(1),
 	REDIS_URL: z.string().min(1),
 	OWNER_TELEGRAM_IDS: ownerIds,
-	CLAUDE_MODEL: z.string().min(1).default("claude-sonnet-5-5"),
+	PAID_MODEL: z.string().min(1).default("claude-sonnet-5-5"),
+	FREE_MODEL: z.string().min(1).default("claude-haiku-5-5"),
 	CLAUDE_MAX_OUTPUT_TOKENS: positiveInt(4000),
 	MAX_INPUT_CHARS: positiveInt(4000),
 	HISTORY_MAX_MESSAGES: positiveInt(20),
-	PRICE_INPUT_CREDITS_PER_MTOK: nonNegativeInt(2_000_000),
-	PRICE_OUTPUT_CREDITS_PER_MTOK: nonNegativeInt(10_000_000),
-	PRICE_CACHE_WRITE_CREDITS_PER_MTOK: nonNegativeInt(2_500_000),
-	PRICE_CACHE_READ_CREDITS_PER_MTOK: nonNegativeInt(200_000),
+	FREE_HISTORY_MAX_MESSAGES: positiveInt(3),
+	PAID_PRICE_INPUT_CREDITS_PER_MTOK: nonNegativeInt(2_000_000),
+	PAID_PRICE_OUTPUT_CREDITS_PER_MTOK: nonNegativeInt(10_000_000),
+	PAID_PRICE_CACHE_WRITE_CREDITS_PER_MTOK: nonNegativeInt(2_500_000),
+	PAID_PRICE_CACHE_READ_CREDITS_PER_MTOK: nonNegativeInt(100_000),
+	FREE_PRICE_INPUT_CREDITS_PER_MTOK: nonNegativeInt(100_000),
+	FREE_PRICE_OUTPUT_CREDITS_PER_MTOK: nonNegativeInt(500_000),
+	FREE_PRICE_CACHE_WRITE_CREDITS_PER_MTOK: nonNegativeInt(125_000),
+	FREE_PRICE_CACHE_READ_CREDITS_PER_MTOK: nonNegativeInt(10_000),
 	MARGIN_PERCENT: nonNegativeInt(50),
-	FREE_WEEKLY_REQUESTS: positiveInt(50),
+	FREE_WEEKLY_REQUESTS: positiveInt(30),
 	RATE_LIMIT_MESSAGES: positiveInt(10),
 	RATE_LIMIT_WINDOW_SECONDS: positiveInt(60),
 	TELEGRAM_ENVIRONMENT: z.enum(["prod", "test"]).default("prod"),
@@ -115,12 +121,15 @@ export type AppConfig = {
 	readonly databaseUrl: string;
 	readonly redisUrl: string;
 	readonly ownerTelegramIds: readonly number[];
-	readonly claudeModel: string;
+	readonly paidModel: string;
+	readonly freeModel: string;
 	readonly maxOutputTokens: number;
 	readonly maxInputChars: number;
 	readonly historyMaxMessages: number;
+	readonly freeHistoryMaxMessages: number;
 	readonly systemPrompt: string;
-	readonly rates: Rates;
+	readonly paidRates: Rates;
+	readonly freeRates: Rates;
 	readonly marginPercent: number;
 	readonly telegramEnvironment: "prod" | "test";
 	readonly packs: readonly Pack[];
@@ -158,16 +167,24 @@ export const parseEnv = (
 		databaseUrl: result.data.DATABASE_URL,
 		redisUrl: result.data.REDIS_URL,
 		ownerTelegramIds: result.data.OWNER_TELEGRAM_IDS,
-		claudeModel: result.data.CLAUDE_MODEL,
+		paidModel: result.data.PAID_MODEL,
+		freeModel: result.data.FREE_MODEL,
 		maxOutputTokens: result.data.CLAUDE_MAX_OUTPUT_TOKENS,
 		maxInputChars: result.data.MAX_INPUT_CHARS,
 		historyMaxMessages: result.data.HISTORY_MAX_MESSAGES,
+		freeHistoryMaxMessages: result.data.FREE_HISTORY_MAX_MESSAGES,
 		systemPrompt: result.data.SYSTEM_PROMPT,
-		rates: {
-			inputPerMillion: result.data.PRICE_INPUT_CREDITS_PER_MTOK,
-			outputPerMillion: result.data.PRICE_OUTPUT_CREDITS_PER_MTOK,
-			cacheWritePerMillion: result.data.PRICE_CACHE_WRITE_CREDITS_PER_MTOK,
-			cacheReadPerMillion: result.data.PRICE_CACHE_READ_CREDITS_PER_MTOK,
+		paidRates: {
+			inputPerMillion: result.data.PAID_PRICE_INPUT_CREDITS_PER_MTOK,
+			outputPerMillion: result.data.PAID_PRICE_OUTPUT_CREDITS_PER_MTOK,
+			cacheWritePerMillion: result.data.PAID_PRICE_CACHE_WRITE_CREDITS_PER_MTOK,
+			cacheReadPerMillion: result.data.PAID_PRICE_CACHE_READ_CREDITS_PER_MTOK,
+		},
+		freeRates: {
+			inputPerMillion: result.data.FREE_PRICE_INPUT_CREDITS_PER_MTOK,
+			outputPerMillion: result.data.FREE_PRICE_OUTPUT_CREDITS_PER_MTOK,
+			cacheWritePerMillion: result.data.FREE_PRICE_CACHE_WRITE_CREDITS_PER_MTOK,
+			cacheReadPerMillion: result.data.FREE_PRICE_CACHE_READ_CREDITS_PER_MTOK,
 		},
 		marginPercent: result.data.MARGIN_PERCENT,
 		telegramEnvironment: result.data.TELEGRAM_ENVIRONMENT,

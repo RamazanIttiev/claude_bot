@@ -77,7 +77,7 @@ export const createChatService = ({
 			system: systemPrompt,
 			messages: recentFromUser([...stored, question], historyMaxMessages),
 		});
-		await billing.record({ userId, usage: completion.usage });
+		await billing.record({ userId, usage: completion.usage, tier: "paid" });
 		if (completion.stopReason === "refusal" || completion.text === "")
 			return { kind: "declined" };
 		await history.append(userId, [
