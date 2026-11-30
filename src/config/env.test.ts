@@ -69,7 +69,7 @@ describe("parseEnv", () => {
 		const config = parseEnv(validEnv);
 
 		expect(config.claudeModel).toBe("claude-sonnet-5-5");
-		expect(config.maxOutputTokens).toBe(1000);
+		expect(config.maxOutputTokens).toBe(4000);
 		expect(config.maxInputChars).toBe(4000);
 		expect(config.historyMaxMessages).toBe(20);
 		expect(config.systemPrompt).toBe(

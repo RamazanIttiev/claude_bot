@@ -95,7 +95,9 @@ describe("BotModule", () => {
 				ok: true as const,
 				result: (method === "getMe"
 					? { id: 99, is_bot: true, first_name: "T", username: "t_bot" }
-					: true) as never,
+					: method === "sendMessage"
+						? { message_id: 42 }
+						: true) as never,
 			};
 		});
 
@@ -117,8 +119,12 @@ describe("BotModule", () => {
 			messages: [{ role: "user", content: "hello claude" }],
 		});
 		expect(sent.at(-1)).toEqual({
-			method: "sendMessage",
-			payload: expect.objectContaining({ chat_id: 1, text: "from claude" }),
+			method: "editMessageText",
+			payload: expect.objectContaining({
+				chat_id: 1,
+				message_id: 42,
+				text: "from claude",
+			}),
 		});
 	});
 });
