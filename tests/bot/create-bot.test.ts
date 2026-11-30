@@ -167,7 +167,18 @@ describe("bot access control", () => {
 		await bot.handleUpdate(startUpdate(PAYING));
 
 		expect(sent).toHaveLength(1);
-		expect(sent[0]?.payload.text).toContain("Hello");
+		expect(sent[0]?.payload.text).toBe(
+			[
+				"Hello! Send me a message and I will reply.",
+				"",
+				"Commands:",
+				"/start - show this message",
+				"/buy - buy credits with Telegram Stars",
+				"/clear - forget the conversation so far",
+				"/terms - how credits work",
+				"/paysupport - help with a payment",
+			].join("\n"),
+		);
 	});
 
 	it("tells a user without credits that they need credits", async () => {

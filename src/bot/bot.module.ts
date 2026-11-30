@@ -18,12 +18,12 @@ import {
 	HISTORY_STORE,
 	type HistoryStore,
 } from "../chat/history.js";
-import { createAnthropicMessages } from "../claude/anthropic-client.js";
 import {
 	CLAUDE_CLIENT,
 	type ClaudeClient,
 	createClaudeClient,
 } from "../claude/claude-client.js";
+import { createMessages } from "../claude/create-messages.js";
 import { APP_CONFIG } from "../config/config.module.js";
 import type { AppConfig } from "../config/env.js";
 import { BILLING, type Billing, createBilling } from "../credits/billing.js";
@@ -102,8 +102,8 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 			inject: [APP_CONFIG],
 			useFactory: (config: AppConfig): ClaudeClient =>
 				createClaudeClient({
-					messages: createAnthropicMessages({
-						apiKey: config.anthropicApiKey,
+					messages: createMessages({
+						auth: config.claudeAuth,
 						...CLAUDE_REQUEST,
 					}),
 					model: config.claudeModel,

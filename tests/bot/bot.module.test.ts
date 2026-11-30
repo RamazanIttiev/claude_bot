@@ -28,7 +28,7 @@ import {
 const config: AppConfig = {
 	port: 0,
 	telegramBotToken: "123:abc",
-	anthropicApiKey: "sk-test",
+	claudeAuth: { kind: "api-key", apiKey: "sk-test" },
 	databaseUrl: "postgres://bot:bot@localhost:5433/bot",
 	redisUrl: "redis://localhost:6379",
 	ownerTelegramIds: [1],

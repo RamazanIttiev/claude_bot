@@ -35,7 +35,16 @@ export type CreateBotOptions = {
 
 export const NO_CREDITS_MESSAGE =
 	"You need credits to use this bot. Send /buy to get some.";
-export const GREETING = "Hello! Send me a message.";
+export const GREETING = [
+	"Hello! Send me a message and I will reply.",
+	"",
+	"Commands:",
+	"/start - show this message",
+	"/buy - buy credits with Telegram Stars",
+	"/clear - forget the conversation so far",
+	"/terms - how credits work",
+	"/paysupport - help with a payment",
+].join("\n");
 
 export const createBot = ({
 	token,

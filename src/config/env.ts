@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ClaudeAuth } from "../claude/create-messages.js";
 import type { Rates } from "../credits/pricing.js";
 
 const ownerIds = z
@@ -63,12 +64,13 @@ const packs = z
 		(list) => new Set(list.map((entry) => entry.stars)).size === list.length,
 		"duplicate Stars price",
 	)
-	.default([{ stars: 100, credits: 1_000_000n }]);
+	.default([{ stars: 1, credits: 10_000n }]);
 
 const envSchema = z.object({
 	PORT: port,
 	TELEGRAM_BOT_TOKEN: z.string().min(1),
-	ANTHROPIC_API_KEY: z.string().min(1),
+	ANTHROPIC_API_KEY: z.string().min(1).optional(),
+	CLAUDE_CODE_OAUTH_TOKEN: z.string().min(1).optional(),
 	DATABASE_URL: z.string().min(1),
 	REDIS_URL: z.string().min(1),
 	OWNER_TELEGRAM_IDS: ownerIds,
@@ -108,7 +110,7 @@ const envSchema = z.object({
 export type AppConfig = {
 	readonly port: number;
 	readonly telegramBotToken: string;
-	readonly anthropicApiKey: string;
+	readonly claudeAuth: ClaudeAuth;
 	readonly databaseUrl: string;
 	readonly redisUrl: string;
 	readonly ownerTelegramIds: readonly number[];
@@ -126,6 +128,17 @@ export type AppConfig = {
 	readonly rateLimit: { readonly limit: number; readonly windowMs: number };
 };
 
+const invalid = (problems: readonly string[]): Error =>
+	new Error(`Invalid environment:\n${problems.join("\n")}`);
+
+const resolveClaudeAuth = (data: z.infer<typeof envSchema>): ClaudeAuth => {
+	if (data.CLAUDE_CODE_OAUTH_TOKEN !== undefined)
+		return { kind: "subscription-token", token: data.CLAUDE_CODE_OAUTH_TOKEN };
+	if (data.ANTHROPIC_API_KEY === undefined)
+		throw invalid(["ANTHROPIC_API_KEY: required"]);
+	return { kind: "api-key", apiKey: data.ANTHROPIC_API_KEY };
+};
+
 export const parseEnv = (
 	env: Record<string, string | undefined>,
 ): AppConfig => {
@@ -134,12 +147,12 @@ export const parseEnv = (
 		const problems = result.error.issues.map(
 			(issue) => `${String(issue.path[0])}: ${issue.message}`,
 		);
-		throw new Error(`Invalid environment:\n${problems.join("\n")}`);
+		throw invalid(problems);
 	}
 	return {
 		port: result.data.PORT,
 		telegramBotToken: result.data.TELEGRAM_BOT_TOKEN,
-		anthropicApiKey: result.data.ANTHROPIC_API_KEY,
+		claudeAuth: resolveClaudeAuth(result.data),
 		databaseUrl: result.data.DATABASE_URL,
 		redisUrl: result.data.REDIS_URL,
 		ownerTelegramIds: result.data.OWNER_TELEGRAM_IDS,

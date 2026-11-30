@@ -8,6 +8,7 @@
 		"node": ">=26"
 	},
 	"scripts": {
+		"start": "node --env-file=.env dist/main.js",
 		"check": "biome check .",
 		"typecheck": "tsc --noEmit",
 		"build": "tsc -p tsconfig.build.json",
