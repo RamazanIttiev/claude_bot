@@ -3,6 +3,7 @@ import type { Update } from "grammy/types";
 import { describe, expect, it, vi } from "vitest";
 import type { BotInfo } from "../../src/bot/create-bot.js";
 import {
+	balanceMessage,
 	createChatHandlers,
 	ERROR_MESSAGE,
 	LOADING_MESSAGE,
@@ -77,6 +78,7 @@ const setup = ({
 		used: 1,
 		limit: 50,
 		resetsAt: new Date("2026-12-07T00:00:00Z"),
+		balance: 1_000_000n,
 	},
 }: {
 	readonly usageResult?: UsageResult;
@@ -114,7 +116,7 @@ const setup = ({
 	const topUp = vi.fn(async (_ctx: Context) => {
 		if (topUpError) throw topUpError;
 	});
-	bot.use(createChatHandlers({ chat, topUp }));
+	bot.use(createChatHandlers({ chat, topUp, creditsPerStar: 10_000 }));
 	return { bot, chat, sent, topUp };
 };
 
@@ -122,7 +124,7 @@ const methods = (sent: readonly { method: string }[]): string[] =>
 	sent.map((call) => call.method);
 
 describe("/usage", () => {
-	it("replies with the weekly counter and the reset date", async () => {
+	it("replies with the free requests, the reset date and the balance in Stars", async () => {
 		const { bot, chat, sent } = setup();
 
 		await bot.handleUpdate(textUpdate("/usage", 7));
@@ -134,7 +136,7 @@ describe("/usage", () => {
 				method: "sendMessage",
 				payload: expect.objectContaining({
 					chat_id: 7,
-					text: "Weekly Requests: 1/50\nResets on 2026-12-07 at 00:00 UTC.",
+					text: "Free requests: 1/50 this week (resets on 2026-12-07 at 00:00 UTC)\nBalance: 100.00 Stars",
 				}),
 			},
 		]);
@@ -154,14 +156,69 @@ describe("/usage", () => {
 		]);
 	});
 
-	it("formats the counter with the reset date", () => {
+	it("formats the counter, the reset date and the balance", () => {
 		expect(
 			usageMessage({
 				used: 50,
 				limit: 50,
 				resetsAt: new Date("2026-12-14T00:00:00Z"),
+				balance: 123_456n,
+				creditsPerStar: 4_333,
 			}),
-		).toBe("Weekly Requests: 50/50\nResets on 2026-12-14 at 00:00 UTC.");
+		).toBe(
+			"Free requests: 50/50 this week (resets on 2026-12-14 at 00:00 UTC)\nBalance: 28.49 Stars",
+		);
+	});
+});
+
+describe("/balance", () => {
+	it("replies with the balance in Stars", async () => {
+		const { bot, chat, sent } = setup();
+
+		await bot.handleUpdate(textUpdate("/balance", 7));
+
+		expect(chat.usage).toHaveBeenCalledExactlyOnceWith(7);
+		expect(sent).toEqual([
+			{
+				method: "sendMessage",
+				payload: expect.objectContaining({
+					chat_id: 7,
+					text: "Balance: 100.00 Stars",
+				}),
+			},
+		]);
+	});
+
+	it("points an empty balance to /buy", async () => {
+		const { bot, sent } = setup({
+			usageResult: {
+				kind: "quota",
+				used: 50,
+				limit: 50,
+				resetsAt: new Date("2026-12-07T00:00:00Z"),
+				balance: 0n,
+			},
+		});
+
+		await bot.handleUpdate(textUpdate("/balance", 7));
+
+		expect(sent[0]?.payload.text).toBe(
+			"Balance: 0.00 Stars\nSend /buy to top up.",
+		);
+	});
+
+	it("tells owners they are unlimited", async () => {
+		const { bot, sent } = setup({ usageResult: { kind: "unlimited" } });
+
+		await bot.handleUpdate(textUpdate("/balance", 7));
+
+		expect(sent[0]?.payload.text).toBe(UNLIMITED_MESSAGE);
+	});
+
+	it("formats the balance without a hint when there is some", () => {
+		expect(balanceMessage({ balance: 4_333n, creditsPerStar: 4_333 })).toBe(
+			"Balance: 1.00 Stars",
+		);
 	});
 });
 

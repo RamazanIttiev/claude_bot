@@ -397,8 +397,10 @@ describe("chat service", () => {
 	});
 
 	describe("usage", () => {
-		it("shows a user their weekly requests without consuming one", async () => {
-			const { chat, usage, tryConsume } = setup();
+		it("shows a user their free requests and balance without consuming anything", async () => {
+			const { chat, usage, tryConsume, balanceOf, complete } = setup({
+				balance: 777n,
+			});
 
 			const result = await chat.usage(1);
 
@@ -407,16 +409,20 @@ describe("chat service", () => {
 				used: 4,
 				limit: 50,
 				resetsAt: RESETS_AT,
+				balance: 777n,
 			});
 			expect(usage).toHaveBeenCalledExactlyOnceWith({ userId: 1, now: NOW });
+			expect(balanceOf).toHaveBeenCalledExactlyOnceWith(1);
 			expect(tryConsume).not.toHaveBeenCalled();
+			expect(complete).not.toHaveBeenCalled();
 		});
 
 		it("tells an owner they are unlimited without reading the quota", async () => {
-			const { chat, usage } = setup({ ownerIds: [9] });
+			const { chat, usage, balanceOf } = setup({ ownerIds: [9] });
 
 			expect(await chat.usage(9)).toEqual({ kind: "unlimited" });
 			expect(usage).not.toHaveBeenCalled();
+			expect(balanceOf).not.toHaveBeenCalled();
 		});
 	});
 

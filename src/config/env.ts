@@ -98,7 +98,7 @@ const envSchema = z
 			.string()
 			.min(1)
 			.default(
-				"Credits are bought with Telegram Stars and spent on AI replies. Credits are non-transferable. Send /paysupport for payment problems.",
+				"Every week you get some free requests. After that, answers are paid from a balance that you top up with Telegram Stars, and each answer costs what it really costs to produce, so short answers cost little. Stars in your balance are non-transferable and are not refunded automatically. Send /paysupport for payment problems.",
 			),
 		SYSTEM_PROMPT: z
 			.string()

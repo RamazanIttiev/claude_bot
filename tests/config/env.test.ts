@@ -373,7 +373,9 @@ describe("parseEnv", () => {
 	it("has placeholder support and terms texts that the owner can override", () => {
 		const defaults = parseEnv(validEnv);
 		expect(defaults.paySupportText).toMatch(/./);
-		expect(defaults.termsText).toMatch(/./);
+		expect(defaults.termsText).toBe(
+			"Every week you get some free requests. After that, answers are paid from a balance that you top up with Telegram Stars, and each answer costs what it really costs to produce, so short answers cost little. Stars in your balance are non-transferable and are not refunded automatically. Send /paysupport for payment problems.",
+		);
 
 		const custom = parseEnv({
 			...validEnv,
