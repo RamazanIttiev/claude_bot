@@ -7,7 +7,15 @@ const ownerIds = z
 	.pipe(z.array(z.string().regex(/^\d+$/)).min(1))
 	.transform((ids) => ids.map(Number));
 
+const port = z
+	.string()
+	.regex(/^\d+$/)
+	.transform(Number)
+	.pipe(z.number().int().max(65535))
+	.default(3000);
+
 const envSchema = z.object({
+	PORT: port,
 	TELEGRAM_BOT_TOKEN: z.string().min(1),
 	ANTHROPIC_API_KEY: z.string().min(1),
 	DATABASE_URL: z.string().min(1),
@@ -16,6 +24,7 @@ const envSchema = z.object({
 });
 
 export type AppConfig = {
+	readonly port: number;
 	readonly telegramBotToken: string;
 	readonly anthropicApiKey: string;
 	readonly databaseUrl: string;
@@ -34,6 +43,7 @@ export const parseEnv = (
 		throw new Error(`Invalid environment:\n${problems.join("\n")}`);
 	}
 	return {
+		port: result.data.PORT,
 		telegramBotToken: result.data.TELEGRAM_BOT_TOKEN,
 		anthropicApiKey: result.data.ANTHROPIC_API_KEY,
 		databaseUrl: result.data.DATABASE_URL,
