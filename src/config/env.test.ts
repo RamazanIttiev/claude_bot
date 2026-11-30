@@ -64,4 +64,47 @@ describe("parseEnv", () => {
 			/^Invalid environment:\nTELEGRAM_BOT_TOKEN: [^\n]+\nANTHROPIC_API_KEY: [^\n]+$/,
 		);
 	});
+
+	it("defaults the chat settings", () => {
+		const config = parseEnv(validEnv);
+
+		expect(config.claudeModel).toBe("claude-sonnet-5-5");
+		expect(config.maxOutputTokens).toBe(1000);
+		expect(config.maxInputChars).toBe(4000);
+		expect(config.historyMaxMessages).toBe(20);
+		expect(config.systemPrompt).toBe(
+			"You are a helpful assistant. Answer in plain text without markdown.",
+		);
+	});
+
+	it("reads the chat settings from the environment", () => {
+		const config = parseEnv({
+			...validEnv,
+			CLAUDE_MODEL: "claude-haiku-5-5",
+			CLAUDE_MAX_OUTPUT_TOKENS: "500",
+			MAX_INPUT_CHARS: "100",
+			HISTORY_MAX_MESSAGES: "4",
+			SYSTEM_PROMPT: "Be brief.",
+		});
+
+		expect(config.claudeModel).toBe("claude-haiku-5-5");
+		expect(config.maxOutputTokens).toBe(500);
+		expect(config.maxInputChars).toBe(100);
+		expect(config.historyMaxMessages).toBe(4);
+		expect(config.systemPrompt).toBe("Be brief.");
+	});
+
+	it.each([
+		["CLAUDE_MAX_OUTPUT_TOKENS", "0"],
+		["CLAUDE_MAX_OUTPUT_TOKENS", "x"],
+		["MAX_INPUT_CHARS", "0"],
+		["MAX_INPUT_CHARS", " 5"],
+		["HISTORY_MAX_MESSAGES", "0"],
+		["CLAUDE_MODEL", ""],
+		["SYSTEM_PROMPT", ""],
+	])("rejects %s=%s", (name, value) => {
+		expect(() => parseEnv({ ...validEnv, [name]: value })).toThrowError(
+			new RegExp(name),
+		);
+	});
 });

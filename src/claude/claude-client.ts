@@ -1,0 +1,84 @@
+export const CLAUDE_CLIENT = Symbol("CLAUDE_CLIENT");
+
+export type ChatMessage = {
+	readonly role: "user" | "assistant";
+	readonly content: string;
+};
+
+export type CompletionRequest = {
+	readonly system: string;
+	readonly messages: readonly ChatMessage[];
+};
+
+export type Usage = {
+	readonly inputTokens: number;
+	readonly outputTokens: number;
+	readonly cacheCreationInputTokens: number;
+	readonly cacheReadInputTokens: number;
+};
+
+export type Completion = {
+	readonly text: string;
+	readonly stopReason: string | null;
+	readonly usage: Usage;
+};
+
+export type ClaudeClient = {
+	complete(request: CompletionRequest): Promise<Completion>;
+};
+
+export type MessagesResponse = {
+	readonly content: readonly {
+		readonly type: string;
+		readonly text?: string;
+	}[];
+	readonly stop_reason: string | null;
+	readonly usage: {
+		readonly input_tokens: number;
+		readonly output_tokens: number;
+		readonly cache_creation_input_tokens: number | null;
+		readonly cache_read_input_tokens: number | null;
+	};
+};
+
+export type MessagesApi = {
+	create(params: {
+		readonly model: string;
+		readonly max_tokens: number;
+		readonly system: string;
+		readonly messages: readonly ChatMessage[];
+	}): Promise<MessagesResponse>;
+};
+
+export const createClaudeClient = ({
+	messages,
+	model,
+	maxOutputTokens,
+}: {
+	readonly messages: MessagesApi;
+	readonly model: string;
+	readonly maxOutputTokens: number;
+}): ClaudeClient => ({
+	complete: async ({ system, messages: history }) => {
+		const response = await messages.create({
+			model,
+			max_tokens: maxOutputTokens,
+			system,
+			messages: history,
+		});
+		return {
+			text: response.content
+				.filter((block) => block.type === "text")
+				.map((block) => block.text)
+				.join(""),
+			stopReason: response.stop_reason,
+			usage: {
+				inputTokens: response.usage.input_tokens,
+				outputTokens: response.usage.output_tokens,
+				cacheCreationInputTokens:
+					response.usage.cache_creation_input_tokens ?? 0,
+				cacheReadInputTokens: response.usage.cache_read_input_tokens ?? 0,
+			},
+		};
+	},
+});
