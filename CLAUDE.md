@@ -11,4 +11,4 @@ Telegram bot with per-user credits paid in Telegram Stars. Rules live in separat
 - Lint and format: `pnpm check`
 - Typecheck: `pnpm typecheck`
 - Tests: `pnpm test`; with the 100% gate: `pnpm test:coverage`
-- Mutation tests: `pnpm mutate` (add `-- --force` for a full run)
+- Mutation tests: `pnpm mutate` (full run: `pnpm exec stryker run --force`)

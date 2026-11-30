@@ -10,6 +10,7 @@
 	"scripts": {
 		"check": "biome check .",
 		"typecheck": "tsc --noEmit",
+		"build": "tsc -p tsconfig.build.json",
 		"test": "vitest run",
 		"test:coverage": "vitest run --coverage",
 		"mutate": "stryker run"
