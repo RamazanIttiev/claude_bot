@@ -1,29 +1,44 @@
 import { Logger } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
 import { Bot } from "grammy";
+import type { DataSource } from "typeorm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CLAUDE_CLIENT, type ClaudeClient } from "../claude/claude-client.js";
 import { APP_CONFIG, ConfigModule } from "../config/config.module.js";
 import type { AppConfig } from "../config/env.js";
+import {
+	DATA_SOURCE,
+	InfraModule,
+	REDIS_CLIENT,
+} from "../infra/infra.module.js";
 import { BOT, BotModule } from "./bot.module.js";
+import { NO_CREDITS_MESSAGE } from "./create-bot.js";
 
 const config: AppConfig = {
 	port: 0,
 	telegramBotToken: "123:abc",
 	anthropicApiKey: "sk-test",
-	databaseUrl: "postgres://x",
-	redisUrl: "redis://x",
+	databaseUrl: "postgres://bot:bot@localhost:5433/bot",
+	redisUrl: "redis://localhost:6379",
 	ownerTelegramIds: [1],
 	claudeModel: "claude-sonnet-5-5",
 	maxOutputTokens: 1000,
 	maxInputChars: 4000,
 	historyMaxMessages: 20,
 	systemPrompt: "SYS",
+	rates: {
+		inputPerMillion: 2_000_000,
+		outputPerMillion: 10_000_000,
+		cacheWritePerMillion: 0,
+		cacheReadPerMillion: 0,
+	},
+	marginPercent: 50,
+	rateLimit: { limit: 10, windowMs: 60_000 },
 };
 
 const compile = async () => {
 	const moduleRef = await Test.createTestingModule({
-		imports: [ConfigModule, BotModule],
+		imports: [ConfigModule, InfraModule, BotModule],
 	})
 		.overrideProvider(APP_CONFIG)
 		.useValue(config)
@@ -68,63 +83,154 @@ describe("BotModule", () => {
 		await app.close();
 	});
 
-	it("answers an owner's text message through Claude with the configured prompt", async () => {
-		const complete = vi.fn<ClaudeClient["complete"]>(async () => ({
+	describe("end to end through the grammY pipeline", () => {
+		const completion = {
 			text: "from claude",
 			stopReason: "end_turn",
 			usage: {
-				inputTokens: 1,
-				outputTokens: 1,
+				inputTokens: 1_000,
+				outputTokens: 500,
 				cacheCreationInputTokens: 0,
 				cacheReadInputTokens: 0,
 			},
-		}));
-		const moduleRef = await Test.createTestingModule({
-			imports: [ConfigModule, BotModule],
-		})
-			.overrideProvider(APP_CONFIG)
-			.useValue(config)
-			.overrideProvider(CLAUDE_CLIENT)
-			.useValue({ complete })
-			.compile();
-		const bot = moduleRef.get<Bot>(BOT);
-		const sent: { method: string; payload: Record<string, unknown> }[] = [];
-		bot.api.config.use(async (_prev, method, payload) => {
-			sent.push({ method, payload: { ...payload } });
-			return {
-				ok: true as const,
-				result: (method === "getMe"
-					? { id: 99, is_bot: true, first_name: "T", username: "t_bot" }
-					: method === "sendMessage"
-						? { message_id: 42 }
-						: true) as never,
-			};
+		};
+
+		const open = async (overrides: Partial<AppConfig> = {}) => {
+			const complete = vi.fn<ClaudeClient["complete"]>(async () => completion);
+			const moduleRef = await Test.createTestingModule({
+				imports: [ConfigModule, InfraModule, BotModule],
+			})
+				.overrideProvider(APP_CONFIG)
+				.useValue({ ...config, ...overrides })
+				.overrideProvider(CLAUDE_CLIENT)
+				.useValue({ complete })
+				.compile();
+			const bot = moduleRef.get<Bot>(BOT);
+			const dataSource = moduleRef.get<DataSource>(DATA_SOURCE);
+			const redis = moduleRef.get<{
+				keys(pattern: string): Promise<string[]>;
+				del(keys: string[]): Promise<number>;
+			}>(REDIS_CLIENT);
+			const staleKeys = await redis.keys("ratelimit:*");
+			if (staleKeys.length > 0) await redis.del(staleKeys);
+			await dataSource.query("TRUNCATE usage_log, balances");
+			const sent: { method: string; payload: Record<string, unknown> }[] = [];
+			bot.api.config.use(async (_prev, method, payload) => {
+				sent.push({ method, payload: { ...payload } });
+				return {
+					ok: true as const,
+					result: (method === "getMe"
+						? { id: 99, is_bot: true, first_name: "T", username: "t_bot" }
+						: method === "sendMessage"
+							? { message_id: 42 }
+							: true) as never,
+				};
+			});
+			await bot.init();
+			const say = (userId: number, text: string) =>
+				bot.handleUpdate({
+					update_id: 1,
+					message: {
+						message_id: 1,
+						date: 0,
+						chat: { id: userId, type: "private", first_name: "U" },
+						from: { id: userId, is_bot: false, first_name: "U" },
+						text,
+					},
+				});
+			const lastText = () => sent.at(-1)?.payload.text;
+			return { moduleRef, complete, dataSource, say, lastText };
+		};
+
+		it("answers an owner through Claude with the configured prompt and logs the usage without charging", async () => {
+			const { moduleRef, complete, dataSource, say, lastText } = await open();
+
+			await say(1, "hello claude");
+
+			expect(complete).toHaveBeenCalledExactlyOnceWith({
+				system: "SYS",
+				messages: [{ role: "user", content: "hello claude" }],
+			});
+			expect(lastText()).toBe("from claude");
+			expect(
+				await dataSource.query(
+					"SELECT user_id::text, model, cost_credits::text, charged_credits::text FROM usage_log",
+				),
+			).toEqual([
+				{
+					user_id: "1",
+					model: "claude-sonnet-5-5",
+					cost_credits: "10500",
+					charged_credits: "0",
+				},
+			]);
+			await moduleRef.close();
 		});
 
-		await bot.init();
+		it("answers a user with credits and deducts the priced usage", async () => {
+			const { moduleRef, dataSource, say, lastText } = await open();
+			await dataSource.query(
+				"INSERT INTO balances (user_id, credits) VALUES (2, 50000)",
+			);
 
-		await bot.handleUpdate({
-			update_id: 1,
-			message: {
-				message_id: 1,
-				date: 0,
-				chat: { id: 1, type: "private", first_name: "O" },
-				from: { id: 1, is_bot: false, first_name: "O" },
-				text: "hello claude",
-			},
+			await say(2, "hello");
+
+			expect(lastText()).toBe("from claude");
+			expect(
+				await dataSource.query("SELECT credits::text FROM balances"),
+			).toEqual([{ credits: "39500" }]);
+			await moduleRef.close();
 		});
 
-		expect(complete).toHaveBeenCalledExactlyOnceWith({
-			system: "SYS",
-			messages: [{ role: "user", content: "hello claude" }],
+		it("refuses a user without credits before calling Claude", async () => {
+			const { moduleRef, complete, say, lastText } = await open();
+
+			await say(3, "hello");
+
+			expect(lastText()).toBe(NO_CREDITS_MESSAGE);
+			expect(complete).not.toHaveBeenCalled();
+			await moduleRef.close();
 		});
-		expect(sent.at(-1)).toEqual({
-			method: "editMessageText",
-			payload: expect.objectContaining({
-				chat_id: 1,
-				message_id: 42,
-				text: "from claude",
-			}),
+
+		it("stops answering a user who exceeds the Redis-backed rate limit", async () => {
+			const { moduleRef, complete, say } = await open({
+				rateLimit: { limit: 1, windowMs: 60_000 },
+			});
+
+			await say(1, "one");
+			await say(1, "two");
+
+			expect(complete).toHaveBeenCalledOnce();
+			await moduleRef.close();
 		});
+	});
+
+	it("logs Redis client errors instead of crashing", async () => {
+		const error = vi.spyOn(Logger.prototype, "error").mockReturnValue();
+		vi.spyOn(Bot.prototype, "start").mockReturnValue(new Promise(() => {}));
+		vi.spyOn(Bot.prototype, "stop").mockResolvedValue();
+		const app = await compile();
+		await app.init();
+
+		app.get(REDIS_CLIENT).emit("error", new Error("connection lost"));
+
+		expect(error).toHaveBeenCalledWith("Redis client error", {
+			error: "connection lost",
+		});
+		await app.close();
+	});
+
+	it("closes the database and Redis connections on shutdown", async () => {
+		vi.spyOn(Bot.prototype, "start").mockReturnValue(new Promise(() => {}));
+		vi.spyOn(Bot.prototype, "stop").mockResolvedValue();
+		const app = await compile();
+		await app.init();
+		const dataSource = app.get<DataSource>(DATA_SOURCE);
+		const redis = app.get(REDIS_CLIENT);
+
+		await app.close();
+
+		expect(dataSource.isInitialized).toBe(false);
+		expect(redis.isOpen).toBe(false);
 	});
 });

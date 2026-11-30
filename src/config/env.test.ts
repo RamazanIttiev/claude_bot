@@ -108,4 +108,64 @@ describe("parseEnv", () => {
 			new RegExp(name),
 		);
 	});
+
+	it("defaults to placeholder pricing with a 50 percent margin", () => {
+		const config = parseEnv(validEnv);
+
+		expect(config.rates).toEqual({
+			inputPerMillion: 2_000_000,
+			outputPerMillion: 10_000_000,
+			cacheWritePerMillion: 2_500_000,
+			cacheReadPerMillion: 200_000,
+		});
+		expect(config.marginPercent).toBe(50);
+	});
+
+	it("reads rates and margin from the environment, allowing zero", () => {
+		const config = parseEnv({
+			...validEnv,
+			PRICE_INPUT_CREDITS_PER_MTOK: "1",
+			PRICE_OUTPUT_CREDITS_PER_MTOK: "2",
+			PRICE_CACHE_WRITE_CREDITS_PER_MTOK: "3",
+			PRICE_CACHE_READ_CREDITS_PER_MTOK: "0",
+			MARGIN_PERCENT: "0",
+		});
+
+		expect(config.rates).toEqual({
+			inputPerMillion: 1,
+			outputPerMillion: 2,
+			cacheWritePerMillion: 3,
+			cacheReadPerMillion: 0,
+		});
+		expect(config.marginPercent).toBe(0);
+	});
+
+	it.each([
+		"PRICE_INPUT_CREDITS_PER_MTOK",
+		"PRICE_OUTPUT_CREDITS_PER_MTOK",
+		"PRICE_CACHE_WRITE_CREDITS_PER_MTOK",
+		"PRICE_CACHE_READ_CREDITS_PER_MTOK",
+		"MARGIN_PERCENT",
+	])("rejects a negative or fractional %s", (name) => {
+		expect(() => parseEnv({ ...validEnv, [name]: "-1" })).toThrowError(name);
+		expect(() => parseEnv({ ...validEnv, [name]: "1.5" })).toThrowError(name);
+		expect(() => parseEnv({ ...validEnv, [name]: "1e3" })).toThrowError(name);
+		expect(() => parseEnv({ ...validEnv, [name]: "0x10" })).toThrowError(name);
+	});
+
+	it("defaults the rate limit to 10 messages per 60 seconds", () => {
+		const config = parseEnv(validEnv);
+
+		expect(config.rateLimit).toEqual({ limit: 10, windowMs: 60_000 });
+	});
+
+	it("reads the rate limit from the environment", () => {
+		const config = parseEnv({
+			...validEnv,
+			RATE_LIMIT_MESSAGES: "3",
+			RATE_LIMIT_WINDOW_SECONDS: "5",
+		});
+
+		expect(config.rateLimit).toEqual({ limit: 3, windowMs: 5000 });
+	});
 });

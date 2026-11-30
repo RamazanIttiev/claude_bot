@@ -6,6 +6,7 @@ import {
 	type OnApplicationShutdown,
 } from "@nestjs/common";
 import type { Bot } from "grammy";
+import type { DataSource } from "typeorm";
 import { createChatHandlers } from "../chat/chat-handlers.js";
 import {
 	CHAT_SERVICE,
@@ -25,15 +26,23 @@ import {
 } from "../claude/claude-client.js";
 import { APP_CONFIG } from "../config/config.module.js";
 import type { AppConfig } from "../config/env.js";
-import { BALANCE_CHECK, type BalanceCheck, noBalances } from "./access.js";
+import { BILLING, type Billing, createBilling } from "../credits/billing.js";
+import { type CreditLedger, createPostgresLedger } from "../credits/ledger.js";
+import { DATA_SOURCE, REDIS_CLIENT } from "../infra/infra.module.js";
+import { BALANCE_CHECK, type BalanceCheck } from "./access.js";
 import { createBot } from "./create-bot.js";
 import { describeError } from "./describe-error.js";
-import { createInMemoryRateLimiter, type RateLimiter } from "./rate-limit.js";
+import type { RateLimiter } from "./rate-limit.js";
+import {
+	createRedisRateLimiter,
+	type RedisClient,
+} from "./redis-rate-limit.js";
 
 export const BOT = Symbol("BOT");
 export const RATE_LIMITER = Symbol("RATE_LIMITER");
 
-const RATE_LIMIT = { limit: 10, windowMs: 60_000 };
+const RATE_LIMIT_KEY_PREFIX = "ratelimit:";
+export const CREDIT_LEDGER = Symbol("CREDIT_LEDGER");
 const CLAUDE_REQUEST = { timeoutMs: 60_000, maxRetries: 2 };
 
 class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
@@ -56,11 +65,34 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 
 @Module({
 	providers: [
-		{ provide: BALANCE_CHECK, useValue: noBalances },
+		{
+			provide: CREDIT_LEDGER,
+			inject: [DATA_SOURCE],
+			useFactory: (dataSource: DataSource): CreditLedger =>
+				createPostgresLedger({ database: dataSource }),
+		},
+		{
+			provide: BILLING,
+			inject: [APP_CONFIG, CREDIT_LEDGER],
+			useFactory: (config: AppConfig, ledger: CreditLedger): Billing =>
+				createBilling({
+					ledger,
+					model: config.claudeModel,
+					rates: config.rates,
+					marginPercent: config.marginPercent,
+					ownerIds: config.ownerTelegramIds,
+				}),
+		},
+		{ provide: BALANCE_CHECK, useExisting: BILLING },
 		{
 			provide: RATE_LIMITER,
-			useFactory: (): RateLimiter =>
-				createInMemoryRateLimiter({ ...RATE_LIMIT, now: Date.now }),
+			inject: [APP_CONFIG, REDIS_CLIENT],
+			useFactory: (config: AppConfig, redis: RedisClient): RateLimiter =>
+				createRedisRateLimiter({
+					client: redis,
+					...config.rateLimit,
+					prefix: RATE_LIMIT_KEY_PREFIX,
+				}),
 		},
 		{ provide: HISTORY_STORE, useFactory: createInMemoryHistory },
 		{
@@ -78,14 +110,16 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 		},
 		{
 			provide: CHAT_SERVICE,
-			inject: [APP_CONFIG, CLAUDE_CLIENT, HISTORY_STORE],
+			inject: [APP_CONFIG, CLAUDE_CLIENT, BILLING, HISTORY_STORE],
 			useFactory: (
 				config: AppConfig,
 				claude: ClaudeClient,
+				billing: Billing,
 				history: HistoryStore,
 			): ChatService =>
 				createChatService({
 					claude,
+					billing,
 					history,
 					systemPrompt: config.systemPrompt,
 					maxInputChars: config.maxInputChars,

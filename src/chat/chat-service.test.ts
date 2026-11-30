@@ -4,6 +4,7 @@ import type {
 	Completion,
 	CompletionRequest,
 } from "../claude/claude-client.js";
+import type { Billing } from "../credits/billing.js";
 import { createChatService } from "./chat-service.js";
 import { createInMemoryHistory } from "./history.js";
 
@@ -23,15 +24,21 @@ const setup = ({
 	maxInputChars = 20,
 	historyMaxMessages = 4,
 	reply = completion(),
+	recordFails = false,
 }: {
 	maxInputChars?: number;
 	historyMaxMessages?: number;
 	reply?: Completion;
+	recordFails?: boolean;
 } = {}) => {
 	const complete = vi.fn<ClaudeClient["complete"]>(async () => reply);
 	const history = createInMemoryHistory();
+	const record = vi.fn<Billing["record"]>(async () => {
+		if (recordFails) throw new Error("ledger down");
+	});
 	const chat = createChatService({
 		claude: { complete },
+		billing: { record },
 		history,
 		systemPrompt: "SYS",
 		maxInputChars,
@@ -42,7 +49,7 @@ const setup = ({
 		if (!call) throw new Error("claude was not called");
 		return call[0];
 	};
-	return { chat, history, complete, lastRequest };
+	return { chat, history, complete, record, lastRequest };
 };
 
 describe("chat service", () => {
@@ -192,5 +199,58 @@ describe("chat service", () => {
 		await chat.reply({ userId: 1, text: "new" });
 
 		expect(lastRequest().messages).toEqual([{ role: "user", content: "new" }]);
+	});
+
+	describe("billing", () => {
+		it("records the usage of a successful reply for the user", async () => {
+			const { chat, record } = setup();
+
+			await chat.reply({ userId: 5, text: "hi" });
+
+			expect(record).toHaveBeenCalledExactlyOnceWith({
+				userId: 5,
+				usage: completion().usage,
+			});
+		});
+
+		it("records the usage of a refused request, which Claude still processed", async () => {
+			const { chat, record } = setup({
+				reply: completion({ stopReason: "refusal", text: "" }),
+			});
+
+			await chat.reply({ userId: 5, text: "hi" });
+
+			expect(record).toHaveBeenCalledOnce();
+		});
+
+		it("records nothing when the input is rejected before calling Claude", async () => {
+			const { chat, record } = setup({ maxInputChars: 1 });
+
+			await chat.reply({ userId: 5, text: "too long" });
+
+			expect(record).not.toHaveBeenCalled();
+		});
+
+		it("records nothing and stores nothing when Claude fails", async () => {
+			const { chat, record, complete, history } = setup();
+			complete.mockRejectedValueOnce(new Error("upstream"));
+
+			await expect(chat.reply({ userId: 5, text: "hi" })).rejects.toThrowError(
+				"upstream",
+			);
+
+			expect(record).not.toHaveBeenCalled();
+			expect(await history.load(5)).toEqual([]);
+		});
+
+		it("does not store the exchange or return the reply when billing fails", async () => {
+			const { chat, history } = setup({ recordFails: true });
+
+			await expect(chat.reply({ userId: 5, text: "hi" })).rejects.toThrowError(
+				"ledger down",
+			);
+
+			expect(await history.load(5)).toEqual([]);
+		});
 	});
 });
