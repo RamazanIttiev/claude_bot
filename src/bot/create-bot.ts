@@ -25,6 +25,7 @@ export type CreateBotOptions = {
 	readonly rateLimiter: RateLimiter;
 	readonly logger: BotLogger;
 	readonly apiRoot?: string;
+	readonly environment?: "prod" | "test";
 	readonly payments?: {
 		readonly updates: Composer<Context>;
 		readonly commands: Composer<Context>;
@@ -46,10 +47,14 @@ export const createBot = ({
 	handlers = [],
 	payments,
 	apiRoot,
+	environment,
 }: CreateBotOptions): Bot => {
 	const bot = new Bot(token, {
 		...(botInfo && { botInfo }),
-		...(apiRoot && { client: { apiRoot } }),
+		client: {
+			...(apiRoot && { apiRoot }),
+			...(environment && { environment }),
+		},
 	});
 
 	const guarded = bot.errorBoundary((error: BotError) => {

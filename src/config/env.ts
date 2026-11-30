@@ -83,6 +83,7 @@ const envSchema = z.object({
 	MARGIN_PERCENT: nonNegativeInt(50),
 	RATE_LIMIT_MESSAGES: positiveInt(10),
 	RATE_LIMIT_WINDOW_SECONDS: positiveInt(60),
+	TELEGRAM_ENVIRONMENT: z.enum(["prod", "test"]).default("prod"),
 	STARS_PACKS: packs,
 	PAYSUPPORT_TEXT: z
 		.string()
@@ -118,6 +119,7 @@ export type AppConfig = {
 	readonly systemPrompt: string;
 	readonly rates: Rates;
 	readonly marginPercent: number;
+	readonly telegramEnvironment: "prod" | "test";
 	readonly packs: readonly Pack[];
 	readonly paySupportText: string;
 	readonly termsText: string;
@@ -153,6 +155,7 @@ export const parseEnv = (
 			cacheReadPerMillion: result.data.PRICE_CACHE_READ_CREDITS_PER_MTOK,
 		},
 		marginPercent: result.data.MARGIN_PERCENT,
+		telegramEnvironment: result.data.TELEGRAM_ENVIRONMENT,
 		packs: result.data.STARS_PACKS,
 		paySupportText: result.data.PAYSUPPORT_TEXT,
 		termsText: result.data.TERMS_TEXT,

@@ -159,6 +159,7 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 				createBot({
 					token: config.telegramBotToken,
 					ownerIds: config.ownerTelegramIds,
+					environment: config.telegramEnvironment,
 					balances,
 					rateLimiter,
 					logger: new Logger("Bot"),

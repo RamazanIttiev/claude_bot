@@ -6,6 +6,13 @@ import {
 	createPostgresLedger,
 } from "../../src/credits/ledger.js";
 import { createDataSource } from "../../src/database/data-source.js";
+import {
+	balances,
+	clearTables,
+	paymentRows,
+	seedBalance,
+	usageRows,
+} from "../support/db.js";
 
 const usage = (overrides: Partial<Usage> = {}): Usage => ({
 	inputTokens: 10,
@@ -31,24 +38,13 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-	await dataSource.query(
-		"TRUNCATE usage_log, balances, payments RESTART IDENTITY",
-	);
+	await clearTables(dataSource);
 });
 
 const seed = (userId: number, credits: number | bigint) =>
-	dataSource.query("INSERT INTO balances (user_id, credits) VALUES ($1, $2)", [
-		userId,
-		credits,
-	]);
+	seedBalance(dataSource, userId, credits);
 
-const logRows = (): Promise<Record<string, unknown>[]> =>
-	dataSource.query(
-		`SELECT user_id::text, model, input_tokens, output_tokens,
-			cache_creation_input_tokens, cache_read_input_tokens,
-			cost_credits::text, charged_credits::text
-		 FROM usage_log ORDER BY id`,
-	);
+const logRows = () => usageRows(dataSource);
 
 describe("postgres credit ledger", () => {
 	it("reports a zero balance for a user without a balance row", async () => {
@@ -139,7 +135,7 @@ describe("postgres credit ledger", () => {
 		});
 
 		expect(result).toEqual({ charged: 0n });
-		expect(await dataSource.query("SELECT 1 FROM balances")).toEqual([]);
+		expect(await balances(dataSource)).toEqual([]);
 		expect(await logRows()).toMatchObject([
 			{ cost_credits: "120", charged_credits: "0" },
 		]);
@@ -237,11 +233,7 @@ const grantInput = (
 	...overrides,
 });
 
-const paymentRows = (): Promise<Record<string, unknown>[]> =>
-	dataSource.query(
-		`SELECT telegram_payment_charge_id, user_id::text, stars, credits::text, payload
-		 FROM payments ORDER BY created_at, telegram_payment_charge_id`,
-	);
+const payments = () => paymentRows(dataSource);
 
 describe("payment grants", () => {
 	it("creates the balance and records the payment for a new user", async () => {
@@ -251,7 +243,7 @@ describe("payment grants", () => {
 
 		expect(result).toEqual({ kind: "granted", balance: 1_000_000n });
 		expect(await ledger.balanceOf(42)).toBe(1_000_000n);
-		expect(await paymentRows()).toEqual([
+		expect(await payments()).toEqual([
 			{
 				telegram_payment_charge_id: "charge-1",
 				user_id: "42",
@@ -280,7 +272,7 @@ describe("payment grants", () => {
 
 		expect(again).toEqual({ kind: "duplicate" });
 		expect(await ledger.balanceOf(42)).toBe(1_000_000n);
-		expect(await paymentRows()).toHaveLength(1);
+		expect(await payments()).toHaveLength(1);
 	});
 
 	it("grants once when the same payment arrives concurrently", async () => {
@@ -311,7 +303,7 @@ describe("payment grants", () => {
 
 		await expect(ledger.grantPayment(grantInput())).rejects.toThrowError();
 
-		expect(await paymentRows()).toEqual([]);
+		expect(await payments()).toEqual([]);
 		expect(await ledger.balanceOf(42)).toBe(9_223_372_036_854_775_807n);
 	});
 
@@ -333,20 +325,17 @@ describe("payment grants", () => {
 
 describe("credit migrations", () => {
 	it("can be reverted and applied again", async () => {
+		const runner = dataSource.createQueryRunner();
 		await dataSource.undoLastMigration();
-		expect(
-			await dataSource.query("SELECT to_regclass('payments') AS payments"),
-		).toEqual([{ payments: null }]);
+		expect(await runner.hasTable("payments")).toBe(false);
 		await dataSource.undoLastMigration();
-		expect(
-			await dataSource.query(
-				"SELECT to_regclass('balances') AS balances, to_regclass('usage_log') AS log",
-			),
-		).toEqual([{ balances: null, log: null }]);
+		expect(await runner.hasTable("balances")).toBe(false);
+		expect(await runner.hasTable("usage_log")).toBe(false);
+		await runner.release();
 
 		await dataSource.runMigrations();
 
-		expect(await dataSource.query("SELECT 1 FROM balances")).toEqual([]);
-		expect(await dataSource.query("SELECT 1 FROM payments")).toEqual([]);
+		expect(await balances(dataSource)).toEqual([]);
+		expect(await paymentRows(dataSource)).toEqual([]);
 	});
 });

@@ -1,5 +1,10 @@
 import type { DataSource } from "typeorm";
 import type { Usage } from "../claude/claude-client.js";
+import {
+	BalanceEntity,
+	PaymentEntity,
+	UsageLogEntity,
+} from "../database/entities/index.js";
 
 export type RecordUsageInput = {
 	readonly userId: number;
@@ -27,71 +32,77 @@ export type CreditLedger = {
 	recordUsage(input: RecordUsageInput): Promise<{ readonly charged: bigint }>;
 };
 
-type BalanceRow = { readonly credits: string };
-type ChargeRow = { readonly charged: string };
+const LOCK = { mode: "pessimistic_write" } as const;
 
 export const createPostgresLedger = ({
 	database,
 }: {
-	readonly database: Pick<DataSource, "transaction" | "query">;
+	readonly database: Pick<DataSource, "transaction" | "getRepository">;
 }): CreditLedger => ({
+	balanceOf: async (userId) => {
+		const row = await database
+			.getRepository(BalanceEntity)
+			.findOneBy({ userId });
+		return row?.credits ?? 0n;
+	},
 	grantPayment: ({ userId, chargeId, stars, credits, payload }) =>
 		database.transaction(async (manager) => {
-			const inserted: unknown[] = await manager.query(
-				`INSERT INTO payments (telegram_payment_charge_id, user_id, stars, credits, payload)
-				 VALUES ($1, $2, $3, $4::bigint, $5)
-				 ON CONFLICT (telegram_payment_charge_id) DO NOTHING
-				 RETURNING 1`,
-				[chargeId, userId, stars, String(credits), payload],
+			const inserted = await manager
+				.getRepository(PaymentEntity)
+				.createQueryBuilder()
+				.insert()
+				.values({
+					telegramPaymentChargeId: chargeId,
+					userId,
+					stars,
+					credits,
+					payload,
+				})
+				.orIgnore()
+				.returning("telegram_payment_charge_id")
+				.execute();
+			if (inserted.raw.length === 0) return { kind: "duplicate" } as const;
+			const balances = manager.getRepository(BalanceEntity);
+			await balances
+				.createQueryBuilder()
+				.insert()
+				.values({ userId, credits: 0n })
+				.orIgnore()
+				.execute();
+			const row = await balances.findOneOrFail({
+				where: { userId },
+				lock: LOCK,
+			});
+			const balance = row.credits + credits;
+			await balances.update(
+				{ userId },
+				{ credits: balance, updatedAt: new Date() },
 			);
-			if (inserted.length === 0) return { kind: "duplicate" } as const;
-			const [row]: [BalanceRow] = await manager.query(
-				`INSERT INTO balances (user_id, credits) VALUES ($1, $2::bigint)
-				 ON CONFLICT (user_id) DO UPDATE
-				 SET credits = balances.credits + EXCLUDED.credits, updated_at = now()
-				 RETURNING credits::text AS credits`,
-				[userId, String(credits)],
-			);
-			return { kind: "granted", balance: BigInt(row.credits) } as const;
+			return { kind: "granted", balance } as const;
 		}),
-	balanceOf: async (userId) => {
-		const rows: BalanceRow[] = await database.query(
-			"SELECT credits::text AS credits FROM balances WHERE user_id = $1",
-			[userId],
-		);
-		return BigInt(rows[0]?.credits ?? 0);
-	},
 	recordUsage: ({ userId, model, usage, cost, billable }) =>
 		database.transaction(async (manager) => {
-			const rows: ChargeRow[] = billable
-				? await manager.query(
-						"SELECT LEAST(credits, $2::bigint)::text AS charged FROM balances WHERE user_id = $1 FOR UPDATE",
-						[userId, String(cost)],
-					)
-				: [];
-			const charged = BigInt(rows[0]?.charged ?? 0);
+			const balances = manager.getRepository(BalanceEntity);
+			const row = billable
+				? await balances.findOne({ where: { userId }, lock: LOCK })
+				: null;
+			const available = row?.credits ?? 0n;
+			const charged = available < cost ? available : cost;
 			if (charged > 0n)
-				await manager.query(
-					"UPDATE balances SET credits = credits - $2::bigint, updated_at = now() WHERE user_id = $1",
-					[userId, String(charged)],
+				await balances.update(
+					{ userId },
+					{ credits: available - charged, updatedAt: new Date() },
 				);
-			await manager.query(
-				`INSERT INTO usage_log (
-					user_id, model, input_tokens, output_tokens,
-					cache_creation_input_tokens, cache_read_input_tokens,
-					cost_credits, charged_credits
-				) VALUES ($1, $2, $3, $4, $5, $6, $7::bigint, $8::bigint)`,
-				[
-					userId,
-					model,
-					usage.inputTokens,
-					usage.outputTokens,
-					usage.cacheCreationInputTokens,
-					usage.cacheReadInputTokens,
-					String(cost),
-					String(charged),
-				],
-			);
+			await manager.getRepository(UsageLogEntity).insert({
+				userId,
+				model,
+				inputTokens: usage.inputTokens,
+				outputTokens: usage.outputTokens,
+				cacheCreationInputTokens: usage.cacheCreationInputTokens,
+				cacheReadInputTokens: usage.cacheReadInputTokens,
+				costCredits: cost,
+				chargedCredits: charged,
+			});
 			return { charged };
 		}),
 });

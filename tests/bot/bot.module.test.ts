@@ -18,6 +18,12 @@ import {
 	REDIS_CLIENT,
 } from "../../src/infra/infra.module.js";
 import { ALREADY_CREDITED_MESSAGE } from "../../src/payments/payment-handlers.js";
+import {
+	balances,
+	clearTables,
+	seedBalance,
+	usageRows,
+} from "../support/db.js";
 
 const config: AppConfig = {
 	port: 0,
@@ -38,6 +44,7 @@ const config: AppConfig = {
 		cacheReadPerMillion: 0,
 	},
 	marginPercent: 50,
+	telegramEnvironment: "prod",
 	packs: [{ stars: 100, credits: 1_000_000n }],
 	paySupportText: "support",
 	termsText: "terms",
@@ -121,7 +128,7 @@ describe("BotModule", () => {
 			}>(REDIS_CLIENT);
 			const staleKeys = await redis.keys("ratelimit:*");
 			if (staleKeys.length > 0) await redis.del(staleKeys);
-			await dataSource.query("TRUNCATE usage_log, balances, payments");
+			await clearTables(dataSource);
 			const sent: { method: string; payload: Record<string, unknown> }[] = [];
 			bot.api.config.use(async (_prev, method, payload) => {
 				sent.push({ method, payload: { ...payload } });
@@ -162,8 +169,13 @@ describe("BotModule", () => {
 			});
 			expect(lastText()).toBe("from claude");
 			expect(
-				await dataSource.query(
-					"SELECT user_id::text, model, cost_credits::text, charged_credits::text FROM usage_log",
+				(await usageRows(dataSource)).map(
+					({ user_id, model, cost_credits, charged_credits }) => ({
+						user_id,
+						model,
+						cost_credits,
+						charged_credits,
+					}),
 				),
 			).toEqual([
 				{
@@ -178,16 +190,14 @@ describe("BotModule", () => {
 
 		it("answers a user with credits and deducts the priced usage", async () => {
 			const { moduleRef, dataSource, say, lastText } = await open();
-			await dataSource.query(
-				"INSERT INTO balances (user_id, credits) VALUES (2, 50000)",
-			);
+			await seedBalance(dataSource, 2, 50000);
 
 			await say(2, "hello");
 
 			expect(lastText()).toBe("from claude");
-			expect(
-				await dataSource.query("SELECT credits::text FROM balances"),
-			).toEqual([{ credits: "39500" }]);
+			expect(await balances(dataSource)).toEqual([
+				{ userId: 2, credits: 39500n },
+			]);
 			await moduleRef.close();
 		});
 
@@ -202,8 +212,7 @@ describe("BotModule", () => {
 		});
 
 		it("sells credits end to end: invoice, pre-checkout, one grant even if Telegram repeats the payment", async () => {
-			const { moduleRef, dataSource, say, lastText, sent, update } =
-				await open();
+			const { moduleRef, dataSource, lastText, sent, update } = await open();
 			const payment = {
 				update_id: 9,
 				message: {
@@ -250,11 +259,9 @@ describe("BotModule", () => {
 				sent.find((call) => call.method === "answerPreCheckoutQuery")?.payload,
 			).toMatchObject({ ok: true });
 			expect(lastText()).toBe(ALREADY_CREDITED_MESSAGE);
-			expect(
-				await dataSource.query(
-					"SELECT credits::text FROM balances WHERE user_id = 4",
-				),
-			).toEqual([{ credits: "1000000" }]);
+			expect(await balances(dataSource)).toEqual([
+				{ userId: 4, credits: 1_000_000n },
+			]);
 			await moduleRef.close();
 		});
 

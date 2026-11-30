@@ -71,10 +71,12 @@ type Sent = { method: string; payload: Record<string, unknown> };
 
 const fakeTelegram = async () => {
 	const sent: Sent[] = [];
+	const urls: string[] = [];
 	const server = createServer((req, res) => {
 		const chunks: Buffer[] = [];
 		req.on("data", (chunk: Buffer) => chunks.push(chunk));
 		req.on("end", () => {
+			urls.push(String(req.url));
 			sent.push({
 				method: String(req.url).split("/").pop() ?? "",
 				payload: JSON.parse(Buffer.concat(chunks).toString()),
@@ -93,7 +95,7 @@ const fakeTelegram = async () => {
 	if (address === null || typeof address === "string")
 		throw new Error("fake Telegram server has no port");
 	const { port } = address;
-	return { sent, apiRoot: `http://127.0.0.1:${port}`, server };
+	return { sent, urls, apiRoot: `http://127.0.0.1:${port}`, server };
 };
 
 const servers: Server[] = [];
@@ -103,11 +105,13 @@ const setup = async ({
 	paying = [PAYING],
 	handlers = [],
 	payments,
+	environment,
 }: {
 	allowRate?: boolean;
 	paying?: readonly number[];
 	handlers?: readonly Composer<Context>[];
 	payments?: { updates: Composer<Context>; commands: Composer<Context> };
+	environment?: "prod" | "test";
 } = {}) => {
 	const telegram = await fakeTelegram();
 	servers.push(telegram.server);
@@ -132,9 +136,10 @@ const setup = async ({
 		logger,
 		handlers,
 		...(payments && { payments }),
+		...(environment && { environment }),
 		apiRoot: telegram.apiRoot,
 	});
-	return { bot, sent, rateKeys, logger };
+	return { bot, sent, urls: telegram.urls, rateKeys, logger };
 };
 
 afterEach(async () => {
@@ -335,5 +340,23 @@ describe("bot payments", () => {
 
 		expect(sent[0]?.payload.text).toBe(NO_CREDITS_MESSAGE);
 		expect(NO_CREDITS_MESSAGE).toContain("/buy");
+	});
+});
+
+describe("bot environment", () => {
+	it("calls the production API by default", async () => {
+		const { bot, urls } = await setup();
+
+		await bot.handleUpdate(startUpdate(PAYING));
+
+		expect(urls).toEqual(["/bot123:abc/sendMessage"]);
+	});
+
+	it("calls the Telegram test environment when asked to", async () => {
+		const { bot, urls } = await setup({ environment: "test" });
+
+		await bot.handleUpdate(startUpdate(PAYING));
+
+		expect(urls).toEqual(["/bot123:abc/test/sendMessage"]);
 	});
 });

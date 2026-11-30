@@ -235,4 +235,15 @@ describe("parseEnv", () => {
 			/PAYSUPPORT_TEXT/,
 		);
 	});
+
+	it("talks to the production Telegram environment unless told otherwise", () => {
+		expect(parseEnv(validEnv).telegramEnvironment).toBe("prod");
+		expect(
+			parseEnv({ ...validEnv, TELEGRAM_ENVIRONMENT: "test" })
+				.telegramEnvironment,
+		).toBe("test");
+		expect(() =>
+			parseEnv({ ...validEnv, TELEGRAM_ENVIRONMENT: "staging" }),
+		).toThrowError(/TELEGRAM_ENVIRONMENT/);
+	});
 });
