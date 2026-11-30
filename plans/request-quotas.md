@@ -14,14 +14,14 @@ Replaces the token-credit balance as the user-facing limit. Decisions come from 
 
 ## Slices (one PR each, TDD, 100% coverage, Stryker on new code)
 
-1. **Quota core (non-payment)**: pure functions for window start and remaining requests, plus a `request_usage` store. A request counts atomically in a transaction, and a refused request does not count. The gate replaces `BalanceCheck`.
-2. **Display (non-payment)**: command and `/start` list show the counter and reset time.
+1. **Quota core (non-payment)** (done, PR 15): pure functions for window start and remaining requests, plus a `request_usage` store. A request counts atomically in a transaction, and a refused request does not count. The gate replaces `BalanceCheck`.
+2. **Display (non-payment)** (done, PR 16): command and `/start` list show the counter and reset time.
 3. **Premium pass (payment, `needs-human-review`)**: `/buy` sends one 250-Star invoice. `pre_checkout_query` validates it. `successful_payment` grants 30 days idempotently on the charge id. A repeat purchase extends from the current expiry. Premium expires by date, so no job is needed.
 4. **Cleanup**: remove credit packs, balance gate and the PRICE_*/pack env where no longer used. Update `NOTES.md` and `/terms`.
 
 ## Open questions
 
-- Command name for the counter (`/usage` is the proposal).
+- Command name for the counter: `/usage` (decided, shipped in PR 16).
 - Do Free requests refused for the quota count a Claude call? No, the check runs before the call.
 - Does a Premium request also count toward the weekly Free counter? Proposal: no, Premium has its own daily counter.
 - Official Telegram docs must be re-read before slice 3 (XTR invoices, `pre_checkout_query`, `successful_payment`).
