@@ -5,7 +5,7 @@ import type {
 	Usage,
 } from "../claude/claude-client.js";
 import type { Billing } from "../credits/billing.js";
-import type { RequestQuota } from "../quota/request-quota.js";
+import type { QuotaUsage, RequestQuota } from "../quota/request-quota.js";
 import type { HistoryStore } from "./history.js";
 
 export const CHAT_SERVICE = Symbol("CHAT_SERVICE");
@@ -21,7 +21,12 @@ export type ReplyResult =
 	  }
 	| { readonly kind: "declined" };
 
+export type UsageResult =
+	| ({ readonly kind: "quota" } & QuotaUsage)
+	| { readonly kind: "unlimited" };
+
 export type ChatService = {
+	usage(userId: number): Promise<UsageResult>;
 	reply(input: { userId: number; text: string }): Promise<ReplyResult>;
 	clear(userId: number): Promise<void>;
 };
@@ -82,4 +87,8 @@ export const createChatService = ({
 		return { kind: "reply", text: completion.text, usage: completion.usage };
 	},
 	clear: (userId) => history.clear(userId),
+	usage: async (userId) =>
+		isOwner({ ownerIds, userId })
+			? { kind: "unlimited" }
+			: { kind: "quota", ...(await quota.usage({ userId, now: clock() })) },
 });

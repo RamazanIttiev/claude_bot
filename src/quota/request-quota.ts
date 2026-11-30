@@ -12,7 +12,14 @@ export type QuotaResult = {
 	readonly resetsAt: Date;
 };
 
+export type QuotaUsage = {
+	readonly used: number;
+	readonly limit: number;
+	readonly resetsAt: Date;
+};
+
 export type RequestQuota = {
+	usage(input: { userId: number; now: Date }): Promise<QuotaUsage>;
 	tryConsume(input: { userId: number; now: Date }): Promise<QuotaResult>;
 };
 
@@ -24,16 +31,30 @@ const weekStart = (now: Date): Date => {
 	);
 };
 
+const resetOf = (windowStart: Date): Date =>
+	new Date(windowStart.getTime() + WEEK_DAYS * DAY_MS);
+
 export const createRequestQuota = ({
 	database,
 	weeklyLimit,
 }: {
-	readonly database: Pick<DataSource, "transaction">;
+	readonly database: Pick<DataSource, "transaction" | "getRepository">;
 	readonly weeklyLimit: number;
 }): RequestQuota => ({
+	usage: async ({ userId, now }) => {
+		const windowStart = weekStart(now);
+		const row = await database
+			.getRepository(RequestUsageEntity)
+			.findOneBy({ userId, windowStart });
+		return {
+			used: row?.count ?? 0,
+			limit: weeklyLimit,
+			resetsAt: resetOf(windowStart),
+		};
+	},
 	tryConsume: async ({ userId, now }) => {
 		const windowStart = weekStart(now);
-		const resetsAt = new Date(windowStart.getTime() + WEEK_DAYS * DAY_MS);
+		const resetsAt = resetOf(windowStart);
 		return database.transaction(async (manager) => {
 			const windows = manager.getRepository(RequestUsageEntity);
 			await windows

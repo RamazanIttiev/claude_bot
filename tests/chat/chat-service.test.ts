@@ -54,11 +54,16 @@ const setup = ({
 		if (recordFails) throw new Error("ledger down");
 	});
 	const tryConsume = vi.fn<RequestQuota["tryConsume"]>(async () => quotaResult);
+	const usage = vi.fn<RequestQuota["usage"]>(async () => ({
+		used: 4,
+		limit: 50,
+		resetsAt: RESETS_AT,
+	}));
 	const chat = createChatService({
 		claude: { complete },
 		billing: { record },
 		history,
-		quota: { tryConsume },
+		quota: { tryConsume, usage },
 		ownerIds,
 		clock: () => NOW,
 		systemPrompt: "SYS",
@@ -70,7 +75,7 @@ const setup = ({
 		if (!call) throw new Error("claude was not called");
 		return call[0];
 	};
-	return { chat, history, complete, record, tryConsume, lastRequest };
+	return { chat, history, complete, record, tryConsume, usage, lastRequest };
 };
 
 describe("chat service", () => {
@@ -279,6 +284,30 @@ describe("chat service", () => {
 		await chat.reply({ userId: 1, text: "new" });
 
 		expect(lastRequest().messages).toEqual([{ role: "user", content: "new" }]);
+	});
+
+	describe("usage", () => {
+		it("shows a user their weekly requests without consuming one", async () => {
+			const { chat, usage, tryConsume } = setup();
+
+			const result = await chat.usage(1);
+
+			expect(result).toEqual({
+				kind: "quota",
+				used: 4,
+				limit: 50,
+				resetsAt: RESETS_AT,
+			});
+			expect(usage).toHaveBeenCalledExactlyOnceWith({ userId: 1, now: NOW });
+			expect(tryConsume).not.toHaveBeenCalled();
+		});
+
+		it("tells an owner they are unlimited without reading the quota", async () => {
+			const { chat, usage } = setup({ ownerIds: [9] });
+
+			expect(await chat.usage(9)).toEqual({ kind: "unlimited" });
+			expect(usage).not.toHaveBeenCalled();
+		});
 	});
 
 	describe("billing", () => {
