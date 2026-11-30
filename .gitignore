@@ -8,4 +8,5 @@ reports/
 !.env.example
 graphify-out/
 .DS_Store
-.ideaprompt.txt
+prompt.txt
+.idea/
