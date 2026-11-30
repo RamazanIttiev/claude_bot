@@ -1,8 +1,11 @@
 import { Bot, type Context } from "grammy";
 import type { Update } from "grammy/types";
 import { describe, expect, it, vi } from "vitest";
-import type { BotInfo } from "../bot/create-bot.js";
-import type { CreditLedger, GrantPaymentResult } from "../credits/ledger.js";
+import type { BotInfo } from "../../src/bot/create-bot.js";
+import type {
+	CreditLedger,
+	GrantPaymentResult,
+} from "../../src/credits/ledger.js";
 import {
 	ALREADY_CREDITED_MESSAGE,
 	CREDITING_FAILED_MESSAGE,
@@ -11,7 +14,7 @@ import {
 	invoicePayload,
 	PRIVATE_ONLY_MESSAGE,
 	REJECTED_PAYMENT_MESSAGE,
-} from "./payment-handlers.js";
+} from "../../src/payments/payment-handlers.js";
 
 const botInfo: BotInfo = {
 	id: 99,

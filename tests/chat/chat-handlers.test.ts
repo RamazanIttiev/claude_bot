@@ -1,14 +1,14 @@
 import { Bot, type Context } from "grammy";
 import type { Update } from "grammy/types";
 import { describe, expect, it, vi } from "vitest";
-import type { BotInfo } from "../bot/create-bot.js";
+import type { BotInfo } from "../../src/bot/create-bot.js";
 import {
 	createChatHandlers,
 	ERROR_MESSAGE,
 	LOADING_MESSAGE,
 	tooLongMessage,
-} from "./chat-handlers.js";
-import type { ChatService, ReplyResult } from "./chat-service.js";
+} from "../../src/chat/chat-handlers.js";
+import type { ChatService, ReplyResult } from "../../src/chat/chat-service.js";
 
 const botInfo: BotInfo = {
 	id: 99,

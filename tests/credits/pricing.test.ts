@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Usage } from "../claude/claude-client.js";
-import { priceUsage, type Rates } from "./pricing.js";
+import type { Usage } from "../../src/claude/claude-client.js";
+import { priceUsage, type Rates } from "../../src/credits/pricing.js";
 
 const rates: Rates = {
 	inputPerMillion: 2_000_000,

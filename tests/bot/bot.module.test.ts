@@ -4,17 +4,20 @@ import { Bot } from "grammy";
 import type { Update } from "grammy/types";
 import type { DataSource } from "typeorm";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CLAUDE_CLIENT, type ClaudeClient } from "../claude/claude-client.js";
-import { APP_CONFIG, ConfigModule } from "../config/config.module.js";
-import type { AppConfig } from "../config/env.js";
+import { BOT, BotModule } from "../../src/bot/bot.module.js";
+import { NO_CREDITS_MESSAGE } from "../../src/bot/create-bot.js";
+import {
+	CLAUDE_CLIENT,
+	type ClaudeClient,
+} from "../../src/claude/claude-client.js";
+import { APP_CONFIG, ConfigModule } from "../../src/config/config.module.js";
+import type { AppConfig } from "../../src/config/env.js";
 import {
 	DATA_SOURCE,
 	InfraModule,
 	REDIS_CLIENT,
-} from "../infra/infra.module.js";
-import { ALREADY_CREDITED_MESSAGE } from "../payments/payment-handlers.js";
-import { BOT, BotModule } from "./bot.module.js";
-import { NO_CREDITS_MESSAGE } from "./create-bot.js";
+} from "../../src/infra/infra.module.js";
+import { ALREADY_CREDITED_MESSAGE } from "../../src/payments/payment-handlers.js";
 
 const config: AppConfig = {
 	port: 0,

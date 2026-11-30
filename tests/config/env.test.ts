@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseEnv } from "./env.js";
+import { parseEnv } from "../../src/config/env.js";
 
 const validEnv = {
 	TELEGRAM_BOT_TOKEN: "123:abc",

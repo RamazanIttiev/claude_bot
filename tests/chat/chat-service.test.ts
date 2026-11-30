@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
+import { createChatService } from "../../src/chat/chat-service.js";
+import { createInMemoryHistory } from "../../src/chat/history.js";
 import type {
 	ClaudeClient,
 	Completion,
 	CompletionRequest,
-} from "../claude/claude-client.js";
-import type { Billing } from "../credits/billing.js";
-import { createChatService } from "./chat-service.js";
-import { createInMemoryHistory } from "./history.js";
+} from "../../src/claude/claude-client.js";
+import type { Billing } from "../../src/credits/billing.js";
 
 const completion = (overrides: Partial<Completion> = {}): Completion => ({
 	text: "answer",

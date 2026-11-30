@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createInMemoryHistory } from "./history.js";
+import { createInMemoryHistory } from "../../src/chat/history.js";
 
 describe("in-memory history", () => {
 	it("is empty for an unknown user", async () => {

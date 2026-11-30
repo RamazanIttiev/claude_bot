@@ -1,8 +1,11 @@
 import type { DataSource } from "typeorm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { Usage } from "../claude/claude-client.js";
-import { createDataSource } from "../database/data-source.js";
-import { type CreditLedger, createPostgresLedger } from "./ledger.js";
+import type { Usage } from "../../src/claude/claude-client.js";
+import {
+	type CreditLedger,
+	createPostgresLedger,
+} from "../../src/credits/ledger.js";
+import { createDataSource } from "../../src/database/data-source.js";
 
 const usage = (overrides: Partial<Usage> = {}): Usage => ({
 	inputTokens: 10,

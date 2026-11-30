@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import Anthropic from "@anthropic-ai/sdk";
 import { afterEach, describe, expect, it } from "vitest";
-import { createAnthropicMessages } from "./anthropic-client.js";
+import { createAnthropicMessages } from "../../src/claude/anthropic-client.js";
 
 type Handler = (index: number) => { status: number; body: unknown } | "hang";
 

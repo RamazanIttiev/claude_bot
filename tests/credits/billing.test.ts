@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Usage } from "../claude/claude-client.js";
-import { createBilling } from "./billing.js";
-import type { CreditLedger } from "./ledger.js";
+import type { Usage } from "../../src/claude/claude-client.js";
+import { createBilling } from "../../src/credits/billing.js";
+import type { CreditLedger } from "../../src/credits/ledger.js";
 
 const usage: Usage = {
 	inputTokens: 1_000,

@@ -2,9 +2,13 @@ import { createServer, type Server } from "node:http";
 import { Composer, type Context } from "grammy";
 import type { Update } from "grammy/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BalanceCheck } from "./access.js";
-import { type BotInfo, createBot, NO_CREDITS_MESSAGE } from "./create-bot.js";
-import type { RateLimiter } from "./rate-limit.js";
+import type { BalanceCheck } from "../../src/bot/access.js";
+import {
+	type BotInfo,
+	createBot,
+	NO_CREDITS_MESSAGE,
+} from "../../src/bot/create-bot.js";
+import type { RateLimiter } from "../../src/bot/rate-limit.js";
 
 const OWNER = 1;
 const PAYING = 2;
