@@ -12,6 +12,7 @@ export type RecordUsageInput = {
 	readonly usage: Usage;
 	readonly cost: bigint;
 	readonly billable: boolean;
+	readonly tier: "free" | "paid" | "owner";
 };
 
 export type GrantPaymentInput = {
@@ -80,7 +81,7 @@ export const createPostgresLedger = ({
 			);
 			return { kind: "granted", balance } as const;
 		}),
-	recordUsage: ({ userId, model, usage, cost, billable }) =>
+	recordUsage: ({ userId, model, usage, cost, billable, tier }) =>
 		database.transaction(async (manager) => {
 			const balances = manager.getRepository(BalanceEntity);
 			const row = billable
@@ -102,6 +103,7 @@ export const createPostgresLedger = ({
 				cacheReadInputTokens: usage.cacheReadInputTokens,
 				costCredits: cost,
 				chargedCredits: charged,
+				tier,
 			});
 			return { charged };
 		}),

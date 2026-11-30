@@ -17,7 +17,12 @@ import {
 	REDIS_CLIENT,
 } from "../../src/infra/infra.module.js";
 import { ALREADY_CREDITED_MESSAGE } from "../../src/payments/payment-handlers.js";
-import { balances, clearTables, usageRows } from "../support/db.js";
+import {
+	balances,
+	clearTables,
+	seedBalance,
+	usageRows,
+} from "../support/db.js";
 
 const config: AppConfig = {
 	port: 0,
@@ -26,6 +31,7 @@ const config: AppConfig = {
 	databaseUrl: "postgres://bot:bot@localhost:5433/bot",
 	redisUrl: "redis://localhost:6379",
 	ownerTelegramIds: [1],
+	ownersUnlimited: true,
 	paidModel: "claude-sonnet-5-5",
 	freeModel: "claude-haiku-5-5",
 	maxOutputTokens: 1000,
@@ -167,17 +173,19 @@ describe("BotModule", () => {
 			await say(1, "hello claude");
 
 			expect(complete).toHaveBeenCalledExactlyOnceWith({
+				tier: "paid",
 				system: "SYS",
 				messages: [{ role: "user", content: "hello claude" }],
 			});
 			expect(lastText()).toBe("from claude");
 			expect(
 				(await usageRows(dataSource)).map(
-					({ user_id, model, cost_credits, charged_credits }) => ({
+					({ user_id, model, cost_credits, charged_credits, tier }) => ({
 						user_id,
 						model,
 						cost_credits,
 						charged_credits,
+						tier,
 					}),
 				),
 			).toEqual([
@@ -186,6 +194,7 @@ describe("BotModule", () => {
 					model: "claude-sonnet-5-5",
 					cost_credits: "7000",
 					charged_credits: "0",
+					tier: "owner",
 				},
 			]);
 			await moduleRef.close();
@@ -214,7 +223,79 @@ describe("BotModule", () => {
 			await say(3, "three");
 
 			expect(complete).toHaveBeenCalledTimes(2);
-			expect(lastText()).toContain("You have used all 2 requests");
+			expect(lastText()).toContain("You have used all 2 free requests");
+			await moduleRef.close();
+		});
+
+		it("runs free requests on the free model, then paid requests on the paid model charged at real cost, then stops at zero balance", async () => {
+			const { moduleRef, complete, dataSource, say, lastText } = await open();
+			await seedBalance(dataSource, 8, 10_000);
+
+			await say(8, "free one");
+			await say(8, "free two");
+			await say(8, "paid one");
+			await say(8, "paid two");
+			await say(8, "no balance left");
+
+			expect(complete.mock.calls.map(([request]) => request.tier)).toEqual([
+				"free",
+				"free",
+				"paid",
+				"paid",
+			]);
+			expect(
+				(await usageRows(dataSource)).map(
+					({ model, tier, cost_credits, charged_credits }) => ({
+						model,
+						tier,
+						cost_credits,
+						charged_credits,
+					}),
+				),
+			).toEqual([
+				{
+					model: "claude-haiku-5-5",
+					tier: "free",
+					cost_credits: "350",
+					charged_credits: "0",
+				},
+				{
+					model: "claude-haiku-5-5",
+					tier: "free",
+					cost_credits: "350",
+					charged_credits: "0",
+				},
+				{
+					model: "claude-sonnet-5-5",
+					tier: "paid",
+					cost_credits: "7000",
+					charged_credits: "7000",
+				},
+				{
+					model: "claude-sonnet-5-5",
+					tier: "paid",
+					cost_credits: "7000",
+					charged_credits: "3000",
+				},
+			]);
+			expect(lastText()).toContain("your balance is empty");
+			expect((await balances(dataSource))[0]?.credits).toBe(0n);
+			await moduleRef.close();
+		});
+
+		it("treats an owner like any user when owners are not unlimited", async () => {
+			const { moduleRef, complete, say } = await open({
+				ownersUnlimited: false,
+			});
+
+			await say(1, "one");
+			await say(1, "two");
+			await say(1, "three");
+
+			expect(complete.mock.calls.map(([request]) => request.tier)).toEqual([
+				"free",
+				"free",
+			]);
 			await moduleRef.close();
 		});
 

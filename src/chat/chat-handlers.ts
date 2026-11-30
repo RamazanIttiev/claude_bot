@@ -9,14 +9,14 @@ export const ERROR_MESSAGE = "Something went wrong. Please try again.";
 export const tooLongMessage = (maxChars: number): string =>
 	`Your message is too long. The limit is ${maxChars} characters.`;
 
-export const limitReachedMessage = ({
+export const topUpNeededMessage = ({
 	limit,
 	resetsAt,
 }: {
 	readonly limit: number;
 	readonly resetsAt: Date;
 }): string =>
-	`You have used all ${limit} requests for this week. The limit resets on ${resetsAt.toISOString().slice(0, 10)} at 00:00 UTC.`;
+	`You have used all ${limit} free requests for this week and your balance is empty. Send /buy to top up. Free requests renew on ${resetsAt.toISOString().slice(0, 10)} at 00:00 UTC.`;
 
 export const UNLIMITED_MESSAGE = "You have unlimited requests.";
 
@@ -33,7 +33,7 @@ export const usageMessage = ({
 
 const textOf = (result: ReplyResult): string => {
 	if (result.kind === "too_long") return tooLongMessage(result.maxChars);
-	if (result.kind === "limit_reached") return limitReachedMessage(result);
+	if (result.kind === "top_up_needed") return topUpNeededMessage(result);
 	if (result.kind === "declined") return DECLINED_MESSAGE;
 	return result.text;
 };

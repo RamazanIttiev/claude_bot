@@ -27,12 +27,14 @@ export const createBilling = ({
 }): Billing => ({
 	record: async ({ userId, usage, tier }) => {
 		const { model, rates } = models[tier];
+		const owner = isOwner({ ownerIds, userId });
 		await ledger.recordUsage({
 			userId,
 			model,
 			usage,
 			cost: priceUsage({ usage, rates }),
-			billable: tier === "paid" && !isOwner({ ownerIds, userId }),
+			billable: tier === "paid" && !owner,
+			tier: owner ? "owner" : tier,
 		});
 	},
 });

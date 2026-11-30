@@ -7,6 +7,7 @@ import type {
 	CompletionRequest,
 } from "../../src/claude/claude-client.js";
 import type { Billing } from "../../src/credits/billing.js";
+import type { CreditLedger } from "../../src/credits/ledger.js";
 import type {
 	QuotaResult,
 	RequestQuota,
@@ -17,6 +18,13 @@ const RESETS_AT = new Date("2026-12-07T00:00:00Z");
 const allowed: QuotaResult = {
 	allowed: true,
 	used: 1,
+	limit: 50,
+	resetsAt: RESETS_AT,
+};
+
+const exhausted: QuotaResult = {
+	allowed: false,
+	used: 50,
 	limit: 50,
 	resetsAt: RESETS_AT,
 };
@@ -40,6 +48,8 @@ const setup = ({
 	recordFails = false,
 	quotaResult = allowed,
 	ownerIds = [],
+	balance = 0n,
+	freeHistoryMaxMessages = historyMaxMessages,
 }: {
 	maxInputChars?: number;
 	historyMaxMessages?: number;
@@ -47,6 +57,8 @@ const setup = ({
 	recordFails?: boolean;
 	quotaResult?: QuotaResult;
 	ownerIds?: readonly number[];
+	balance?: bigint;
+	freeHistoryMaxMessages?: number;
 } = {}) => {
 	const complete = vi.fn<ClaudeClient["complete"]>(async () => reply);
 	const history = createInMemoryHistory();
@@ -59,23 +71,35 @@ const setup = ({
 		limit: 50,
 		resetsAt: RESETS_AT,
 	}));
+	const balanceOf = vi.fn<CreditLedger["balanceOf"]>(async () => balance);
 	const chat = createChatService({
 		claude: { complete },
 		billing: { record },
 		history,
 		quota: { tryConsume, usage },
+		balances: { balanceOf },
 		ownerIds,
 		clock: () => NOW,
 		systemPrompt: "SYS",
 		maxInputChars,
 		historyMaxMessages,
+		freeHistoryMaxMessages,
 	});
 	const lastRequest = (): CompletionRequest => {
 		const call = complete.mock.calls.at(-1);
 		if (!call) throw new Error("claude was not called");
 		return call[0];
 	};
-	return { chat, history, complete, record, tryConsume, usage, lastRequest };
+	return {
+		chat,
+		history,
+		complete,
+		record,
+		tryConsume,
+		usage,
+		balanceOf,
+		lastRequest,
+	};
 };
 
 describe("chat service", () => {
@@ -90,6 +114,7 @@ describe("chat service", () => {
 			usage: completion().usage,
 		});
 		expect(lastRequest()).toEqual({
+			tier: "free",
 			system: "SYS",
 			messages: [{ role: "user", content: "hi" }],
 		});
@@ -148,7 +173,7 @@ describe("chat service", () => {
 		});
 	});
 
-	it("stops a user who is over the weekly limit without calling Claude, billing or storing the message", async () => {
+	it("stops a user with no free requests left and no balance without calling Claude, billing or storing the message", async () => {
 		const refused: QuotaResult = {
 			allowed: false,
 			used: 50,
@@ -160,7 +185,7 @@ describe("chat service", () => {
 		const result = await chat.reply({ userId: 1, text: "hi" });
 
 		expect(result).toEqual({
-			kind: "limit_reached",
+			kind: "top_up_needed",
 			used: 50,
 			limit: 50,
 			resetsAt: RESETS_AT,
@@ -168,6 +193,91 @@ describe("chat service", () => {
 		expect(complete).not.toHaveBeenCalled();
 		expect(record).not.toHaveBeenCalled();
 		expect(await history.load(1)).toEqual([]);
+	});
+
+	describe("routing", () => {
+		it("serves a request inside the free allowance on the free tier without looking at the balance", async () => {
+			const { chat, lastRequest, balanceOf, record } = setup({ balance: 5n });
+
+			await chat.reply({ userId: 1, text: "hi" });
+
+			expect(lastRequest().tier).toBe("free");
+			expect(balanceOf).not.toHaveBeenCalled();
+			expect(record).toHaveBeenCalledExactlyOnceWith({
+				userId: 1,
+				usage: completion().usage,
+				tier: "free",
+			});
+		});
+
+		it("serves a request on the paid tier once the free allowance is used and the balance is positive", async () => {
+			const { chat, lastRequest, balanceOf, record } = setup({
+				quotaResult: exhausted,
+				balance: 1n,
+			});
+
+			const result = await chat.reply({ userId: 1, text: "hi" });
+
+			expect(result.kind).toBe("reply");
+			expect(balanceOf).toHaveBeenCalledExactlyOnceWith(1);
+			expect(lastRequest().tier).toBe("paid");
+			expect(record).toHaveBeenCalledExactlyOnceWith({
+				userId: 1,
+				usage: completion().usage,
+				tier: "paid",
+			});
+		});
+
+		it("never runs a request when the balance is zero", async () => {
+			const { chat, complete, record } = setup({
+				quotaResult: exhausted,
+				balance: 0n,
+			});
+
+			const result = await chat.reply({ userId: 1, text: "hi" });
+
+			expect(result).toEqual({
+				kind: "top_up_needed",
+				used: 50,
+				limit: 50,
+				resetsAt: RESETS_AT,
+			});
+			expect(complete).not.toHaveBeenCalled();
+			expect(record).not.toHaveBeenCalled();
+		});
+
+		it("runs an owner on the paid tier without counting or checking the balance", async () => {
+			const { chat, lastRequest, tryConsume, balanceOf } = setup({
+				ownerIds: [9],
+			});
+
+			await chat.reply({ userId: 9, text: "hi" });
+
+			expect(lastRequest().tier).toBe("paid");
+			expect(tryConsume).not.toHaveBeenCalled();
+			expect(balanceOf).not.toHaveBeenCalled();
+		});
+
+		it("sends a short history on the free tier and the long one on the paid tier", async () => {
+			const free = setup({ historyMaxMessages: 4, freeHistoryMaxMessages: 1 });
+			const paid = setup({
+				historyMaxMessages: 4,
+				freeHistoryMaxMessages: 1,
+				quotaResult: exhausted,
+				balance: 10n,
+			});
+			for (const { chat } of [free, paid]) {
+				await chat.reply({ userId: 1, text: "q1" });
+				await chat.reply({ userId: 1, text: "q2" });
+			}
+
+			expect(free.lastRequest().messages.map((m) => m.content)).toEqual(["q2"]);
+			expect(paid.lastRequest().messages.map((m) => m.content)).toEqual([
+				"q1",
+				"answer",
+				"q2",
+			]);
+		});
 	});
 
 	it("does not count a message that is too long", async () => {
@@ -319,7 +429,7 @@ describe("chat service", () => {
 			expect(record).toHaveBeenCalledExactlyOnceWith({
 				userId: 5,
 				usage: completion().usage,
-				tier: "paid",
+				tier: "free",
 			});
 		});
 

@@ -74,6 +74,10 @@ const envSchema = z.object({
 	DATABASE_URL: z.string().min(1),
 	REDIS_URL: z.string().min(1),
 	OWNER_TELEGRAM_IDS: ownerIds,
+	OWNERS_UNLIMITED: z
+		.enum(["true", "false"])
+		.transform((value) => value === "true")
+		.default(true),
 	PAID_MODEL: z.string().min(1).default("claude-sonnet-5-5"),
 	FREE_MODEL: z.string().min(1).default("claude-haiku-5-5"),
 	CLAUDE_MAX_OUTPUT_TOKENS: positiveInt(4000),
@@ -121,6 +125,7 @@ export type AppConfig = {
 	readonly databaseUrl: string;
 	readonly redisUrl: string;
 	readonly ownerTelegramIds: readonly number[];
+	readonly ownersUnlimited: boolean;
 	readonly paidModel: string;
 	readonly freeModel: string;
 	readonly maxOutputTokens: number;
@@ -167,6 +172,7 @@ export const parseEnv = (
 		databaseUrl: result.data.DATABASE_URL,
 		redisUrl: result.data.REDIS_URL,
 		ownerTelegramIds: result.data.OWNER_TELEGRAM_IDS,
+		ownersUnlimited: result.data.OWNERS_UNLIMITED,
 		paidModel: result.data.PAID_MODEL,
 		freeModel: result.data.FREE_MODEL,
 		maxOutputTokens: result.data.CLAUDE_MAX_OUTPUT_TOKENS,

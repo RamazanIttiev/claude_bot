@@ -1,3 +1,5 @@
+import type { Tier } from "../credits/billing.js";
+
 export const CLAUDE_CLIENT = Symbol("CLAUDE_CLIENT");
 
 export type ChatMessage = {
@@ -6,6 +8,7 @@ export type ChatMessage = {
 };
 
 export type CompletionRequest = {
+	readonly tier: Tier;
 	readonly system: string;
 	readonly messages: readonly ChatMessage[];
 };
@@ -52,16 +55,16 @@ export type MessagesApi = {
 
 export const createClaudeClient = ({
 	messages,
-	model,
+	models,
 	maxOutputTokens,
 }: {
 	readonly messages: MessagesApi;
-	readonly model: string;
+	readonly models: Record<Tier, string>;
 	readonly maxOutputTokens: number;
 }): ClaudeClient => ({
-	complete: async ({ system, messages: history }) => {
+	complete: async ({ tier, system, messages: history }) => {
 		const response = await messages.create({
-			model,
+			model: models[tier],
 			max_tokens: maxOutputTokens,
 			system,
 			messages: history,

@@ -51,6 +51,7 @@ describe("billing", () => {
 			usage,
 			cost: 7_000n,
 			billable: true,
+			tier: "paid",
 		});
 	});
 
@@ -65,7 +66,22 @@ describe("billing", () => {
 			usage,
 			cost: 350n,
 			billable: false,
+			tier: "free",
 		});
+	});
+
+	it("logs an owner's free-tier request as owner too, never billable", async () => {
+		const { billing, recordUsage } = setup();
+
+		await billing.record({ userId: 7, usage, tier: "free" });
+
+		expect(recordUsage).toHaveBeenCalledWith(
+			expect.objectContaining({
+				model: "free-model",
+				billable: false,
+				tier: "owner",
+			}),
+		);
 	});
 
 	it("records usage for an owner without charging", async () => {
@@ -74,7 +90,7 @@ describe("billing", () => {
 		await billing.record({ userId: 7, usage, tier: "paid" });
 
 		expect(recordUsage).toHaveBeenCalledWith(
-			expect.objectContaining({ userId: 7, billable: false }),
+			expect.objectContaining({ userId: 7, billable: false, tier: "owner" }),
 		);
 	});
 });

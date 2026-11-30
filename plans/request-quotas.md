@@ -52,8 +52,9 @@ The old slice 4 (removing credit packs) is cancelled: packs are now the product.
 - `FREE_HISTORY_MAX_MESSAGES` = 3, `HISTORY_MAX_MESSAGES` = 20.
 - Switching model mid-conversation is allowed.
 
+- `STAR_VALUE_MICRO_USD` = 13,000 confirmed.
+- Overdraft: deduct at most the balance (existing `LEAST` rule). A request needs a balance greater than 0 to start; if its real cost is higher, only the balance is taken and the difference is our loss. Concurrent requests can each start on a small balance; the per-user rate limit bounds this.
+
 ## Open questions
 
-1. **Overdraft.** The real cost is known only after the call, so one request can cost more than the balance. Proposal: require balance greater than 0, then deduct `min(cost, balance)` (the existing rule). The loss is at most one request per top-up. The alternative is to reserve the worst case (max output tokens) before the call and refund the difference; it is safer and more code. Which?
-2. **Star value.** `STAR_VALUE_MICRO_USD` = 13,000 assumes a Star costs the buyer about $0.013 ($3 for 230 Stars). Confirm the number.
-3. **Resale terms.** The standing note in `NOTES.md` (Anthropic Commercial Terms D.4) still applies: this plan sells credits that are spent on Claude usage. Live payments stay off until the owner has resolved it.
+1. **Resale terms.** The standing note in `NOTES.md` (Anthropic Commercial Terms D.4) still applies: this plan sells credits that are spent on Claude usage. Live payments stay off until the owner has resolved it.

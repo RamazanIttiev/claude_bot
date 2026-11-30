@@ -45,6 +45,25 @@ describe("parseEnv", () => {
 		).toThrowError(/FREE_WEEKLY_REQUESTS/);
 	});
 
+	it("treats owners as unlimited by default", () => {
+		expect(parseEnv(validEnv).ownersUnlimited).toBe(true);
+	});
+
+	it.each([
+		["true", true],
+		["false", false],
+	])("reads OWNERS_UNLIMITED=%s", (value, expected) => {
+		expect(
+			parseEnv({ ...validEnv, OWNERS_UNLIMITED: value }).ownersUnlimited,
+		).toBe(expected);
+	});
+
+	it.each(["yes", "1", "TRUE", ""])("rejects OWNERS_UNLIMITED=%s", (value) => {
+		expect(() =>
+			parseEnv({ ...validEnv, OWNERS_UNLIMITED: value }),
+		).toThrowError(/OWNERS_UNLIMITED/);
+	});
+
 	it("fails fast and names every missing required variable", () => {
 		expect(() => parseEnv({})).toThrowError(
 			/TELEGRAM_BOT_TOKEN[\s\S]*DATABASE_URL[\s\S]*REDIS_URL[\s\S]*OWNER_TELEGRAM_IDS/,

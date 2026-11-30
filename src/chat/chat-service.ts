@@ -4,7 +4,8 @@ import type {
 	ClaudeClient,
 	Usage,
 } from "../claude/claude-client.js";
-import type { Billing } from "../credits/billing.js";
+import type { Billing, Tier } from "../credits/billing.js";
+import type { CreditLedger } from "../credits/ledger.js";
 import type { QuotaUsage, RequestQuota } from "../quota/request-quota.js";
 import type { HistoryStore } from "./history.js";
 
@@ -14,7 +15,7 @@ export type ReplyResult =
 	| { readonly kind: "reply"; readonly text: string; readonly usage: Usage }
 	| { readonly kind: "too_long"; readonly maxChars: number }
 	| {
-			readonly kind: "limit_reached";
+			readonly kind: "top_up_needed";
 			readonly used: number;
 			readonly limit: number;
 			readonly resetsAt: Date;
@@ -45,50 +46,76 @@ export const createChatService = ({
 	billing,
 	history,
 	quota,
+	balances,
 	ownerIds,
 	clock,
 	systemPrompt,
 	maxInputChars,
 	historyMaxMessages,
+	freeHistoryMaxMessages,
 }: {
 	readonly claude: ClaudeClient;
 	readonly billing: Pick<Billing, "record">;
 	readonly history: HistoryStore;
 	readonly quota: RequestQuota;
+	readonly balances: Pick<CreditLedger, "balanceOf">;
 	readonly ownerIds: readonly number[];
 	readonly clock: () => Date;
 	readonly systemPrompt: string;
 	readonly maxInputChars: number;
 	readonly historyMaxMessages: number;
-}): ChatService => ({
-	reply: async ({ userId, text }) => {
-		if (text.length > maxInputChars)
-			return { kind: "too_long", maxChars: maxInputChars };
-		if (!isOwner({ ownerIds, userId })) {
-			const { allowed, ...window } = await quota.tryConsume({
-				userId,
-				now: clock(),
-			});
-			if (!allowed) return { kind: "limit_reached", ...window };
-		}
-		const question: ChatMessage = { role: "user", content: text };
-		const stored = await history.load(userId);
-		const completion = await claude.complete({
-			system: systemPrompt,
-			messages: recentFromUser([...stored, question], historyMaxMessages),
+	readonly freeHistoryMaxMessages: number;
+}): ChatService => {
+	const tierFor = async (
+		userId: number,
+	): Promise<
+		| { readonly kind: "run"; readonly tier: Tier }
+		| Extract<ReplyResult, { kind: "top_up_needed" }>
+	> => {
+		if (isOwner({ ownerIds, userId })) return { kind: "run", tier: "paid" };
+		const { allowed, ...window } = await quota.tryConsume({
+			userId,
+			now: clock(),
 		});
-		await billing.record({ userId, usage: completion.usage, tier: "paid" });
-		if (completion.stopReason === "refusal" || completion.text === "")
-			return { kind: "declined" };
-		await history.append(userId, [
-			question,
-			{ role: "assistant", content: completion.text },
-		]);
-		return { kind: "reply", text: completion.text, usage: completion.usage };
-	},
-	clear: (userId) => history.clear(userId),
-	usage: async (userId) =>
-		isOwner({ ownerIds, userId })
-			? { kind: "unlimited" }
-			: { kind: "quota", ...(await quota.usage({ userId, now: clock() })) },
-});
+		if (allowed) return { kind: "run", tier: "free" };
+		if ((await balances.balanceOf(userId)) > 0n)
+			return { kind: "run", tier: "paid" };
+		return { kind: "top_up_needed", ...window };
+	};
+	return {
+		reply: async ({ userId, text }) => {
+			if (text.length > maxInputChars)
+				return { kind: "too_long", maxChars: maxInputChars };
+			const route = await tierFor(userId);
+			if (route.kind === "top_up_needed") return route;
+			const { tier } = route;
+			const question: ChatMessage = { role: "user", content: text };
+			const stored = await history.load(userId);
+			const completion = await claude.complete({
+				tier: tier,
+				system: systemPrompt,
+				messages: recentFromUser(
+					[...stored, question],
+					tier === "free" ? freeHistoryMaxMessages : historyMaxMessages,
+				),
+			});
+			await billing.record({
+				userId,
+				usage: completion.usage,
+				tier: tier,
+			});
+			if (completion.stopReason === "refusal" || completion.text === "")
+				return { kind: "declined" };
+			await history.append(userId, [
+				question,
+				{ role: "assistant", content: completion.text },
+			]);
+			return { kind: "reply", text: completion.text, usage: completion.usage };
+		},
+		clear: (userId) => history.clear(userId),
+		usage: async (userId) =>
+			isOwner({ ownerIds, userId })
+				? { kind: "unlimited" }
+				: { kind: "quota", ...(await quota.usage({ userId, now: clock() })) },
+	};
+};
