@@ -34,10 +34,11 @@ export const GREETING = [
 	"",
 	"Commands:",
 	"/start - show this message",
-	"/buy - buy credits with Telegram Stars",
+	"/buy - top up with Telegram Stars",
+	"/balance - show your balance in Stars",
 	"/clear - forget the conversation so far",
-	"/usage - show your weekly requests",
-	"/terms - how credits work",
+	"/usage - show your free requests and balance",
+	"/terms - how it works",
 	"/paysupport - help with a payment",
 ].join("\n");
 

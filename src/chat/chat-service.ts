@@ -23,7 +23,7 @@ export type ReplyResult =
 	| { readonly kind: "declined" };
 
 export type UsageResult =
-	| ({ readonly kind: "quota" } & QuotaUsage)
+	| ({ readonly kind: "quota"; readonly balance: bigint } & QuotaUsage)
 	| { readonly kind: "unlimited" };
 
 export type ChatService = {
@@ -113,9 +113,13 @@ export const createChatService = ({
 			return { kind: "reply", text: completion.text, usage: completion.usage };
 		},
 		clear: (userId) => history.clear(userId),
-		usage: async (userId) =>
-			isOwner({ ownerIds, userId })
-				? { kind: "unlimited" }
-				: { kind: "quota", ...(await quota.usage({ userId, now: clock() })) },
+		usage: async (userId) => {
+			if (isOwner({ ownerIds, userId })) return { kind: "unlimited" };
+			const [window, balance] = await Promise.all([
+				quota.usage({ userId, now: clock() }),
+				balances.balanceOf(userId),
+			]);
+			return { kind: "quota", balance, ...window };
+		},
 	};
 };

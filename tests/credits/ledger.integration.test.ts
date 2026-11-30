@@ -397,5 +397,18 @@ describe("credit migrations", () => {
 
 		expect(await balances(dataSource)).toEqual([]);
 		expect(await paymentRows(dataSource)).toEqual([]);
+		const after = dataSource.createQueryRunner();
+		expect(await after.hasColumn("usage_log", "tier")).toBe(true);
+		await after.release();
+		await expect(
+			createPostgresLedger({ database: dataSource }).recordUsage({
+				userId: 1,
+				model: "m",
+				usage: usage(),
+				cost: 1n,
+				billable: false,
+				tier: "vip" as never,
+			}),
+		).rejects.toThrowError();
 	});
 });
