@@ -35,3 +35,4 @@ Balances are integers (never floats), changed only inside database transactions.
 - Wait for the owner's approval before each commit during the setup phase.
 - PRs touching payments get label `needs-human-review`; only the owner merges them.
 - Update the graphify graph at the end of every stage and before every PR; treat inferred edges as unverified.
+- After a non-payment PR is reviewed and merged, do not ask the owner: start the next planned feature in a new session straight away (one feature per session). Payment PRs still stop for the owner.
