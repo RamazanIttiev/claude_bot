@@ -99,6 +99,7 @@ describe("parseEnv", () => {
 		["CLAUDE_MAX_OUTPUT_TOKENS", "x"],
 		["MAX_INPUT_CHARS", "0"],
 		["MAX_INPUT_CHARS", " 5"],
+		["MAX_INPUT_CHARS", "5 "],
 		["HISTORY_MAX_MESSAGES", "0"],
 		["CLAUDE_MODEL", ""],
 		["SYSTEM_PROMPT", ""],
