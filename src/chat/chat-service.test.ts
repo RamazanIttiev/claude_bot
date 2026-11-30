@@ -1,0 +1,196 @@
+import { describe, expect, it, vi } from "vitest";
+import type {
+	ClaudeClient,
+	Completion,
+	CompletionRequest,
+} from "../claude/claude-client.js";
+import { createChatService } from "./chat-service.js";
+import { createInMemoryHistory } from "./history.js";
+
+const completion = (overrides: Partial<Completion> = {}): Completion => ({
+	text: "answer",
+	stopReason: "end_turn",
+	usage: {
+		inputTokens: 1,
+		outputTokens: 2,
+		cacheCreationInputTokens: 0,
+		cacheReadInputTokens: 0,
+	},
+	...overrides,
+});
+
+const setup = ({
+	maxInputChars = 20,
+	historyMaxMessages = 4,
+	reply = completion(),
+}: {
+	maxInputChars?: number;
+	historyMaxMessages?: number;
+	reply?: Completion;
+} = {}) => {
+	const complete = vi.fn<ClaudeClient["complete"]>(async () => reply);
+	const history = createInMemoryHistory();
+	const chat = createChatService({
+		claude: { complete },
+		history,
+		systemPrompt: "SYS",
+		maxInputChars,
+		historyMaxMessages,
+	});
+	const lastRequest = (): CompletionRequest => {
+		const call = complete.mock.calls.at(-1);
+		if (!call) throw new Error("claude was not called");
+		return call[0];
+	};
+	return { chat, history, complete, lastRequest };
+};
+
+describe("chat service", () => {
+	it("sends the system prompt and the user text, and returns the answer with usage", async () => {
+		const { chat, lastRequest } = setup();
+
+		const result = await chat.reply({ userId: 1, text: "hi" });
+
+		expect(result).toEqual({
+			kind: "reply",
+			text: "answer",
+			usage: completion().usage,
+		});
+		expect(lastRequest()).toEqual({
+			system: "SYS",
+			messages: [{ role: "user", content: "hi" }],
+		});
+	});
+
+	it("remembers the exchange for the next question", async () => {
+		const { chat, lastRequest } = setup();
+
+		await chat.reply({ userId: 1, text: "first" });
+		await chat.reply({ userId: 1, text: "second" });
+
+		expect(lastRequest().messages).toEqual([
+			{ role: "user", content: "first" },
+			{ role: "assistant", content: "answer" },
+			{ role: "user", content: "second" },
+		]);
+	});
+
+	it("keeps conversations of different users apart", async () => {
+		const { chat, lastRequest } = setup();
+
+		await chat.reply({ userId: 1, text: "mine" });
+		await chat.reply({ userId: 2, text: "yours" });
+
+		expect(lastRequest().messages).toEqual([
+			{ role: "user", content: "yours" },
+		]);
+	});
+
+	it("accepts input of exactly the maximum length", async () => {
+		const { chat } = setup({ maxInputChars: 5 });
+
+		const result = await chat.reply({ userId: 1, text: "12345" });
+
+		expect(result.kind).toBe("reply");
+	});
+
+	it("rejects over-long input without calling Claude or storing it", async () => {
+		const { chat, complete, history } = setup({ maxInputChars: 5 });
+
+		const result = await chat.reply({ userId: 1, text: "123456" });
+
+		expect(result).toEqual({ kind: "too_long", maxChars: 5 });
+		expect(complete).not.toHaveBeenCalled();
+		expect(await history.load(1)).toEqual([]);
+	});
+
+	it("sends only the most recent messages, starting with a user message", async () => {
+		const { chat, lastRequest } = setup({ historyMaxMessages: 4 });
+
+		await chat.reply({ userId: 1, text: "q1" });
+		await chat.reply({ userId: 1, text: "q2" });
+		await chat.reply({ userId: 1, text: "q3" });
+
+		expect(lastRequest().messages.map((m) => m.content)).toEqual([
+			"q2",
+			"answer",
+			"q3",
+		]);
+	});
+
+	it("sends everything when the history fits exactly in the cap", async () => {
+		const { chat, lastRequest } = setup({ historyMaxMessages: 3 });
+
+		await chat.reply({ userId: 1, text: "q1" });
+		await chat.reply({ userId: 1, text: "q2" });
+
+		expect(lastRequest().messages.map((m) => m.content)).toEqual([
+			"q1",
+			"answer",
+			"q2",
+		]);
+	});
+
+	it("still sends the new question when the cap is 1", async () => {
+		const { chat, lastRequest } = setup({ historyMaxMessages: 1 });
+
+		await chat.reply({ userId: 1, text: "q1" });
+		await chat.reply({ userId: 1, text: "q2" });
+
+		expect(lastRequest().messages).toEqual([{ role: "user", content: "q2" }]);
+	});
+
+	it("does not store anything when Claude fails, so a retry is clean", async () => {
+		const { chat, complete, history, lastRequest } = setup();
+		complete.mockRejectedValueOnce(new Error("overloaded"));
+
+		await expect(chat.reply({ userId: 1, text: "hi" })).rejects.toThrowError(
+			"overloaded",
+		);
+		await chat.reply({ userId: 1, text: "hi again" });
+
+		expect(lastRequest().messages).toEqual([
+			{ role: "user", content: "hi again" },
+		]);
+		expect(await history.load(1)).toHaveLength(2);
+	});
+
+	it("reports a refusal without storing the exchange", async () => {
+		const { chat, history } = setup({
+			reply: completion({ text: "", stopReason: "refusal" }),
+		});
+
+		const result = await chat.reply({ userId: 1, text: "hi" });
+
+		expect(result).toEqual({ kind: "declined" });
+		expect(await history.load(1)).toEqual([]);
+	});
+
+	it("reports a refusal as declined even when it carries text", async () => {
+		const { chat } = setup({
+			reply: completion({ text: "partial", stopReason: "refusal" }),
+		});
+
+		expect(await chat.reply({ userId: 1, text: "hi" })).toEqual({
+			kind: "declined",
+		});
+	});
+
+	it("reports an empty answer as declined", async () => {
+		const { chat } = setup({ reply: completion({ text: "" }) });
+
+		expect(await chat.reply({ userId: 1, text: "hi" })).toEqual({
+			kind: "declined",
+		});
+	});
+
+	it("forgets the conversation on clear", async () => {
+		const { chat, lastRequest } = setup();
+		await chat.reply({ userId: 1, text: "old" });
+
+		await chat.clear(1);
+		await chat.reply({ userId: 1, text: "new" });
+
+		expect(lastRequest().messages).toEqual([{ role: "user", content: "new" }]);
+	});
+});

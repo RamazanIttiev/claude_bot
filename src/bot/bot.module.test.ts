@@ -2,9 +2,10 @@ import { Logger } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
 import { Bot } from "grammy";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CLAUDE_CLIENT, type ClaudeClient } from "../claude/claude-client.js";
 import { APP_CONFIG, ConfigModule } from "../config/config.module.js";
 import type { AppConfig } from "../config/env.js";
-import { BotModule } from "./bot.module.js";
+import { BOT, BotModule } from "./bot.module.js";
 
 const config: AppConfig = {
 	port: 0,
@@ -13,6 +14,11 @@ const config: AppConfig = {
 	databaseUrl: "postgres://x",
 	redisUrl: "redis://x",
 	ownerTelegramIds: [1],
+	claudeModel: "claude-sonnet-5-5",
+	maxOutputTokens: 1000,
+	maxInputChars: 4000,
+	historyMaxMessages: 20,
+	systemPrompt: "SYS",
 };
 
 const compile = async () => {
@@ -60,5 +66,59 @@ describe("BotModule", () => {
 			}),
 		);
 		await app.close();
+	});
+
+	it("answers an owner's text message through Claude with the configured prompt", async () => {
+		const complete = vi.fn<ClaudeClient["complete"]>(async () => ({
+			text: "from claude",
+			stopReason: "end_turn",
+			usage: {
+				inputTokens: 1,
+				outputTokens: 1,
+				cacheCreationInputTokens: 0,
+				cacheReadInputTokens: 0,
+			},
+		}));
+		const moduleRef = await Test.createTestingModule({
+			imports: [ConfigModule, BotModule],
+		})
+			.overrideProvider(APP_CONFIG)
+			.useValue(config)
+			.overrideProvider(CLAUDE_CLIENT)
+			.useValue({ complete })
+			.compile();
+		const bot = moduleRef.get<Bot>(BOT);
+		const sent: { method: string; payload: Record<string, unknown> }[] = [];
+		bot.api.config.use(async (_prev, method, payload) => {
+			sent.push({ method, payload: { ...payload } });
+			return {
+				ok: true as const,
+				result: (method === "getMe"
+					? { id: 99, is_bot: true, first_name: "T", username: "t_bot" }
+					: true) as never,
+			};
+		});
+
+		await bot.init();
+
+		await bot.handleUpdate({
+			update_id: 1,
+			message: {
+				message_id: 1,
+				date: 0,
+				chat: { id: 1, type: "private", first_name: "O" },
+				from: { id: 1, is_bot: false, first_name: "O" },
+				text: "hello claude",
+			},
+		});
+
+		expect(complete).toHaveBeenCalledExactlyOnceWith({
+			system: "SYS",
+			messages: [{ role: "user", content: "hello claude" }],
+		});
+		expect(sent.at(-1)).toEqual({
+			method: "sendMessage",
+			payload: expect.objectContaining({ chat_id: 1, text: "from claude" }),
+		});
 	});
 });
