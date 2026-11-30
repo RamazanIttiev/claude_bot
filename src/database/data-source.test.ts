@@ -1,0 +1,19 @@
+import { describe, expect, it } from "vitest";
+import { createDataSource } from "./data-source.js";
+
+describe("createDataSource", () => {
+	it("does not run migrations unless asked to", () => {
+		const dataSource = createDataSource({ url: "postgres://x/y" });
+
+		expect(dataSource.options.migrationsRun).toBe(false);
+	});
+
+	it("runs migrations at start when asked to", () => {
+		const dataSource = createDataSource({
+			url: "postgres://x/y",
+			migrationsRun: true,
+		});
+
+		expect(dataSource.options.migrationsRun).toBe(true);
+	});
+});

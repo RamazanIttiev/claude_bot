@@ -3,6 +3,7 @@ import type {
 	ClaudeClient,
 	Usage,
 } from "../claude/claude-client.js";
+import type { Billing } from "../credits/billing.js";
 import type { HistoryStore } from "./history.js";
 
 export const CHAT_SERVICE = Symbol("CHAT_SERVICE");
@@ -28,12 +29,14 @@ const recentFromUser = (
 
 export const createChatService = ({
 	claude,
+	billing,
 	history,
 	systemPrompt,
 	maxInputChars,
 	historyMaxMessages,
 }: {
 	readonly claude: ClaudeClient;
+	readonly billing: Pick<Billing, "record">;
 	readonly history: HistoryStore;
 	readonly systemPrompt: string;
 	readonly maxInputChars: number;
@@ -48,6 +51,7 @@ export const createChatService = ({
 			system: systemPrompt,
 			messages: recentFromUser([...stored, question], historyMaxMessages),
 		});
+		await billing.record({ userId, usage: completion.usage });
 		if (completion.stopReason === "refusal" || completion.text === "")
 			return { kind: "declined" };
 		await history.append(userId, [

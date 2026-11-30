@@ -1,0 +1,17 @@
+import { DataSource } from "typeorm";
+import { CreateCreditsTables1796000000000 } from "./migrations/1796000000000-create-credits-tables.js";
+
+export const createDataSource = ({
+	url,
+	migrationsRun = false,
+}: {
+	readonly url: string;
+	readonly migrationsRun?: boolean;
+}): DataSource =>
+	new DataSource({
+		type: "postgres",
+		url,
+		synchronize: false,
+		migrationsRun,
+		migrations: [CreateCreditsTables1796000000000],
+	});

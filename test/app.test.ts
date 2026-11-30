@@ -6,7 +6,7 @@ import { bootstrap } from "../src/bootstrap.js";
 const validEnv = {
 	TELEGRAM_BOT_TOKEN: "123:abc",
 	ANTHROPIC_API_KEY: "sk-test",
-	DATABASE_URL: "postgres://bot:bot@localhost:5432/bot",
+	DATABASE_URL: "postgres://bot:bot@localhost:5433/bot",
 	REDIS_URL: "redis://localhost:6379",
 	OWNER_TELEGRAM_IDS: "111",
 	PORT: "0",
