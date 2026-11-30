@@ -3,11 +3,11 @@ import type { BotLogger } from "../bot/create-bot.js";
 import { describeError } from "../bot/describe-error.js";
 import type { Pack } from "../config/env.js";
 import type { CreditLedger } from "../credits/ledger.js";
+import { formatStars } from "../credits/stars.js";
 
 const STARS_CURRENCY = "XTR";
 
-export const PRIVATE_ONLY_MESSAGE =
-	"Please buy credits in a private chat with me.";
+export const PRIVATE_ONLY_MESSAGE = "Please top up in a private chat with me.";
 export const ALREADY_CREDITED_MESSAGE =
 	"This payment was already credited. Thank you!";
 export const REJECTED_PAYMENT_MESSAGE =
@@ -20,12 +20,15 @@ const DECLINED_ORDER_MESSAGE =
 export const invoicePayload = (stars: number): string => `pack:${stars}`;
 
 export const creditedMessage = ({
-	credits,
+	stars,
 	balance,
+	creditsPerStar,
 }: {
-	readonly credits: bigint;
+	readonly stars: number;
 	readonly balance: bigint;
-}): string => `Thank you! Added ${credits} credits. Your balance: ${balance}.`;
+	readonly creditsPerStar: number;
+}): string =>
+	`Thank you! Added ${stars} Stars. Your balance: ${formatStars({ credits: balance, creditsPerStar })} Stars.`;
 
 type Order = {
 	readonly currency: string;
@@ -35,12 +38,14 @@ type Order = {
 
 export const createPaymentHandlers = ({
 	packs,
+	creditsPerStar,
 	ledger,
 	logger,
 	paySupportText,
 	termsText,
 }: {
 	readonly packs: readonly Pack[];
+	readonly creditsPerStar: number;
 	readonly ledger: Pick<CreditLedger, "grantPayment">;
 	readonly logger: BotLogger;
 	readonly paySupportText: string;
@@ -48,6 +53,7 @@ export const createPaymentHandlers = ({
 }): {
 	readonly updates: Composer<Context>;
 	readonly commands: Composer<Context>;
+	readonly sendInvoices: (ctx: Context) => Promise<void>;
 } => {
 	const packFor = (order: Order): Pack | undefined =>
 		order.currency === STARS_CURRENCY
@@ -99,32 +105,38 @@ export const createPaymentHandlers = ({
 		await ctx.reply(
 			result.kind === "duplicate"
 				? ALREADY_CREDITED_MESSAGE
-				: creditedMessage({ credits: pack.credits, balance: result.balance }),
+				: creditedMessage({
+						stars: pack.stars,
+						balance: result.balance,
+						creditsPerStar,
+					}),
 		);
 	});
 
 	const commands = new Composer<Context>();
 
-	commands.command("buy", async (ctx) => {
-		if (ctx.chat.type !== "private") {
+	const sendInvoices = async (ctx: Context): Promise<void> => {
+		if (ctx.chat?.type !== "private") {
 			await ctx.reply(PRIVATE_ONLY_MESSAGE);
 			return;
 		}
 		for (const pack of packs) {
-			const label = `${pack.credits} credits`;
+			const label = `${pack.stars} Stars`;
 			await ctx.replyWithInvoice(
 				label,
-				`Top up ${pack.credits} credits for ${pack.stars} Telegram Stars.`,
+				`Top up ${pack.stars} Stars of balance. Each answer spends its real cost from it.`,
 				invoicePayload(pack.stars),
 				STARS_CURRENCY,
 				[{ label, amount: pack.stars }],
 				{ provider_token: "" },
 			);
 		}
-	});
+	};
+
+	commands.command("buy", sendInvoices);
 
 	commands.command("paysupport", (ctx) => ctx.reply(paySupportText));
 	commands.command("terms", (ctx) => ctx.reply(termsText));
 
-	return { updates, commands };
+	return { updates, commands, sendInvoices };
 };

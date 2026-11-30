@@ -71,6 +71,7 @@ const setup = ({
 	result = { kind: "reply", text: "hello", usage },
 	failing = new Set<string>(),
 	replyError,
+	topUpError,
 	usageResult = {
 		kind: "quota",
 		used: 1,
@@ -82,6 +83,7 @@ const setup = ({
 	readonly result?: ReplyResult;
 	readonly failing?: Failing;
 	readonly replyError?: Error;
+	readonly topUpError?: Error;
 } = {}) => {
 	const chat: ChatService = {
 		reply: vi.fn(async () => {
@@ -109,8 +111,11 @@ const setup = ({
 				: true) as never,
 		};
 	});
-	bot.use(createChatHandlers({ chat }));
-	return { bot, chat, sent };
+	const topUp = vi.fn(async (_ctx: Context) => {
+		if (topUpError) throw topUpError;
+	});
+	bot.use(createChatHandlers({ chat, topUp }));
+	return { bot, chat, sent, topUp };
 };
 
 const methods = (sent: readonly { method: string }[]): string[] =>
@@ -227,18 +232,49 @@ describe("chat handlers", () => {
 
 	it("asks the user to top up when the free requests and the balance are used up, and says when free requests renew", async () => {
 		const resetsAt = new Date("2026-12-07T00:00:00Z");
-		const { bot, sent } = setup({
+		const { bot, sent, topUp } = setup({
 			result: { kind: "top_up_needed", used: 50, limit: 50, resetsAt },
 		});
 
 		await bot.handleUpdate(textUpdate("x"));
 
 		expect(sent[1]?.payload.text).toBe(
-			"You have used all 50 free requests for this week and your balance is empty. Send /buy to top up. Free requests renew on 2026-12-07 at 00:00 UTC.",
+			"You have used all 50 free requests for this week and your balance is empty. Choose a top-up below to continue. Free requests renew on 2026-12-07 at 00:00 UTC.",
 		);
+		expect(topUp).toHaveBeenCalledOnce();
 		expect(topUpNeededMessage({ limit: 50, resetsAt })).toBe(
 			sent[1]?.payload.text,
 		);
+	});
+
+	it("sends the invoices only after the top-up message", async () => {
+		const resetsAt = new Date("2026-12-07T00:00:00Z");
+		const { bot, sent, topUp } = setup({
+			result: { kind: "top_up_needed", used: 50, limit: 50, resetsAt },
+		});
+		topUp.mockImplementation(async (ctx) => {
+			await ctx.reply("INVOICES");
+		});
+
+		await bot.handleUpdate(textUpdate("x"));
+
+		expect(sent.map((call) => call.payload.text)).toEqual([
+			"Thinking…",
+			expect.stringContaining("balance is empty"),
+			"INVOICES",
+		]);
+	});
+
+	it.each([
+		["a reply", { kind: "reply", text: "hello", usage } as ReplyResult],
+		["a declined request", { kind: "declined" } as ReplyResult],
+		["an over-long message", { kind: "too_long", maxChars: 5 } as ReplyResult],
+	])("does not send invoices for %s", async (_name, result) => {
+		const { bot, topUp } = setup({ result });
+
+		await bot.handleUpdate(textUpdate("x"));
+
+		expect(topUp).not.toHaveBeenCalled();
 	});
 
 	it("treats a whitespace-only reply as declined instead of sending an empty message", async () => {

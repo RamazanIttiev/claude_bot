@@ -54,6 +54,7 @@ const config: AppConfig = {
 	marginPercent: 200,
 	telegramEnvironment: "prod",
 	packs: [{ stars: 100, credits: 1_000_000n }],
+	creditsPerStar: 10_000,
 	paySupportText: "support",
 	termsText: "terms",
 	freeWeeklyRequests: 2,
@@ -216,19 +217,35 @@ describe("BotModule", () => {
 		});
 
 		it("refuses a free user past the weekly limit before calling Claude and says when it resets", async () => {
-			const { moduleRef, complete, say, lastText } = await open();
+			const { moduleRef, complete, say, sent } = await open();
 			await say(3, "one");
 			await say(3, "two");
 
 			await say(3, "three");
 
 			expect(complete).toHaveBeenCalledTimes(2);
-			expect(lastText()).toContain("You have used all 2 free requests");
+			expect(
+				sent.find(
+					(call) =>
+						call.method === "editMessageText" &&
+						String(call.payload.text).includes(
+							"You have used all 2 free requests",
+						),
+				),
+			).toBeDefined();
+			expect(sent.at(-1)).toMatchObject({
+				method: "sendInvoice",
+				payload: {
+					currency: "XTR",
+					payload: "pack:100",
+					prices: [{ label: "100 Stars", amount: 100 }],
+				},
+			});
 			await moduleRef.close();
 		});
 
 		it("runs free requests on the free model, then paid requests on the paid model charged at real cost, then stops at zero balance", async () => {
-			const { moduleRef, complete, dataSource, say, lastText } = await open();
+			const { moduleRef, complete, dataSource, say, sent } = await open();
 			await seedBalance(dataSource, 8, 10_000);
 
 			await say(8, "free one");
@@ -278,7 +295,13 @@ describe("BotModule", () => {
 					charged_credits: "3000",
 				},
 			]);
-			expect(lastText()).toContain("your balance is empty");
+			expect(sent.filter((call) => call.method === "sendInvoice")).toHaveLength(
+				1,
+			);
+			expect(
+				sent.filter((call) => call.method === "editMessageText").at(-1)?.payload
+					.text,
+			).toContain("your balance is empty");
 			expect((await balances(dataSource))[0]?.credits).toBe(0n);
 			await moduleRef.close();
 		});

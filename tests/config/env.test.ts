@@ -273,49 +273,101 @@ describe("parseEnv", () => {
 		expect(config.rateLimit).toEqual({ limit: 3, windowMs: 5000 });
 	});
 
-	it("defaults to one credit pack", () => {
-		expect(parseEnv(validEnv).packs).toEqual([{ stars: 1, credits: 10_000n }]);
+	it("derives credits per Star from the Star value and the margin", () => {
+		expect(parseEnv(validEnv).creditsPerStar).toBe(4_333);
+		expect(
+			parseEnv({
+				...validEnv,
+				STAR_VALUE_MICRO_USD: "20000",
+				MARGIN_PERCENT: "100",
+			}).creditsPerStar,
+		).toBe(10_000);
 	});
 
-	it("reads credit packs as stars:credits pairs", () => {
+	it("defaults to top-ups of 230, 770 and 1900 Stars, priced with the margin", () => {
+		expect(parseEnv(validEnv).packs).toEqual([
+			{ stars: 230, credits: 996_590n },
+			{ stars: 770, credits: 3_336_410n },
+			{ stars: 1_900, credits: 8_232_700n },
+		]);
+	});
+
+	it("reads top-ups as Star amounts and gives each stars x creditsPerStar credits", () => {
 		const config = parseEnv({
 			...validEnv,
-			STARS_PACKS: "50:400000, 500:9007199254740993",
+			STARS_PACKS: "50, 500",
+			STAR_VALUE_MICRO_USD: "12000",
+			MARGIN_PERCENT: "100",
 		});
 
 		expect(config.packs).toEqual([
-			{ stars: 50, credits: 400_000n },
-			{ stars: 500, credits: 9_007_199_254_740_993n },
+			{ stars: 50, credits: 300_000n },
+			{ stars: 500, credits: 3_000_000n },
 		]);
 	});
 
 	it.each([
 		"",
-		"100",
-		"100:",
-		":100",
-		"0:100",
-		"100:0",
-		"-1:5",
-		"1.5:5",
-		"5:1.5",
-		"1e2:5",
-		"100:5,",
-		"100:5;200:6",
-		"100:5,100:6",
+		"0",
+		"-1",
+		"1.5",
+		"1e2",
+		"100,",
+		"100;200",
+		"100,100",
+		"100:5000",
+		"abc",
 	])("rejects STARS_PACKS %j", (value) => {
 		expect(() => parseEnv({ ...validEnv, STARS_PACKS: value })).toThrowError(
 			/STARS_PACKS/,
 		);
 	});
 
-	it("rejects a pack above what the database and Telegram can hold", () => {
+	it("names the problem when a top-up amount appears twice", () => {
 		expect(() =>
-			parseEnv({ ...validEnv, STARS_PACKS: "2147483648:5" }),
-		).toThrowError(/STARS_PACKS/);
+			parseEnv({ ...validEnv, STARS_PACKS: "100,100" }),
+		).toThrowError(/STARS_PACKS: duplicate Stars price/);
+	});
+
+	it("rejects a top-up above what Telegram and the database can hold", () => {
 		expect(() =>
-			parseEnv({ ...validEnv, STARS_PACKS: "5:9223372036854775808" }),
+			parseEnv({ ...validEnv, STARS_PACKS: "2147483648" }),
 		).toThrowError(/STARS_PACKS/);
+	});
+
+	it("accepts the largest top-up Telegram allows", () => {
+		expect(
+			parseEnv({ ...validEnv, STARS_PACKS: "2147483647" }).packs[0]?.stars,
+		).toBe(2_147_483_647);
+	});
+
+	it.each(["0", "-1", "1.5", "abc"])(
+		"rejects STAR_VALUE_MICRO_USD %s",
+		(value) => {
+			expect(() =>
+				parseEnv({ ...validEnv, STAR_VALUE_MICRO_USD: value }),
+			).toThrowError(/STAR_VALUE_MICRO_USD/);
+		},
+	);
+
+	it("rejects a margin so large that a Star would give less than one credit", () => {
+		expect(() =>
+			parseEnv({
+				...validEnv,
+				STAR_VALUE_MICRO_USD: "1",
+				MARGIN_PERCENT: "200",
+			}),
+		).toThrowError(/MARGIN_PERCENT: leaves less than one credit per Star/);
+	});
+
+	it("accepts a margin that leaves exactly one credit per Star", () => {
+		expect(
+			parseEnv({
+				...validEnv,
+				STAR_VALUE_MICRO_USD: "3",
+				MARGIN_PERCENT: "200",
+			}).creditsPerStar,
+		).toBe(1);
 	});
 
 	it("has placeholder support and terms texts that the owner can override", () => {

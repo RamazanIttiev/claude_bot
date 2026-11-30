@@ -39,7 +39,7 @@ Model IDs and list prices were read from the official Anthropic pages on 2026-11
 
 1. **Config and per-model pricing (non-payment).** New variables above. `Billing` and `priceUsage` take the model's own rates. `PRICE_*` renamed to `PAID_PRICE_*`. Docs read first.
 2. **Routing and charging (touches money, `needs-human-review`).** Gate in `chat-service`: owner, else free allowance (Haiku, counted atomically), else balance greater than 0 (Sonnet, charged), else refuse. `usage_log.tier` column with a reversible migration. A request over the balance deducts only the balance (existing `LEAST` rule). The weekly counter and the ledger stay as they are.
-3. **Top-up message and invoices (payment, `needs-human-review`).** The refusal message plus one invoice per pack. `/buy` sends the same invoices. The existing idempotent grant on the charge id is reused unchanged. Packs become Star amounts (`STARS_PACKS`); pack credits come from `STAR_VALUE_MICRO_USD` and `MARGIN_PERCENT`.
+3. **Top-up message and invoices (payment, `needs-human-review`; in progress).** The refusal message plus one invoice per pack. `/buy` sends the same invoices. The existing idempotent grant on the charge id is reused unchanged. Packs become Star amounts (`STARS_PACKS`); pack credits come from `STAR_VALUE_MICRO_USD` and `MARGIN_PERCENT`.
 4. **Balance in Stars (non-payment).** `/balance`, the new `/usage` text, `/start` command list, `/terms` text; `OWNERS_UNLIMITED` is part of slice 2.
 
 The old slice 4 (removing credit packs) is cancelled: packs are now the product.
