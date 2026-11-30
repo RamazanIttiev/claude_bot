@@ -1,5 +1,6 @@
 import { DataSource } from "typeorm";
 import { CreateCreditsTables1796000000000 } from "./migrations/1796000000000-create-credits-tables.js";
+import { CreatePaymentsTable1796000000001 } from "./migrations/1796000000001-create-payments-table.js";
 
 export const createDataSource = ({
 	url,
@@ -13,5 +14,8 @@ export const createDataSource = ({
 		url,
 		synchronize: false,
 		migrationsRun,
-		migrations: [CreateCreditsTables1796000000000],
+		migrations: [
+			CreateCreditsTables1796000000000,
+			CreatePaymentsTable1796000000001,
+		],
 	});

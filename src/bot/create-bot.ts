@@ -2,8 +2,10 @@ import {
 	Bot,
 	type BotConfig,
 	type BotError,
+	type Composer,
 	type Context,
 	type Middleware,
+	type NextFunction,
 } from "grammy";
 import { type BalanceCheck, isOwner } from "./access.js";
 import { describeError } from "./describe-error.js";
@@ -23,11 +25,15 @@ export type CreateBotOptions = {
 	readonly rateLimiter: RateLimiter;
 	readonly logger: BotLogger;
 	readonly apiRoot?: string;
+	readonly payments?: {
+		readonly updates: Composer<Context>;
+		readonly commands: Composer<Context>;
+	};
 	readonly handlers?: readonly Middleware<Context>[];
 };
 
 export const NO_CREDITS_MESSAGE =
-	"You need credits to use this bot. Credits are not available yet.";
+	"You need credits to use this bot. Send /buy to get some.";
 export const GREETING = "Hello! Send me a message.";
 
 export const createBot = ({
@@ -38,6 +44,7 @@ export const createBot = ({
 	rateLimiter,
 	logger,
 	handlers = [],
+	payments,
 	apiRoot,
 }: CreateBotOptions): Bot => {
 	const bot = new Bot(token, {
@@ -52,16 +59,26 @@ export const createBot = ({
 		});
 	});
 
+	if (payments) guarded.use(payments.updates);
+
+	const requireCredits =
+		(userId: number) =>
+		async (ctx: Context, next: NextFunction): Promise<void> => {
+			if (
+				isOwner({ ownerIds, userId }) ||
+				(await balances.hasPositiveBalance(userId))
+			)
+				return next();
+			await ctx.reply(NO_CREDITS_MESSAGE);
+		};
+
 	guarded.use(async (ctx, next) => {
 		const userId = ctx.from?.id;
 		if (userId === undefined) return;
 		if (!(await rateLimiter.tryConsume(String(userId)))) return;
-		if (
-			isOwner({ ownerIds, userId }) ||
-			(await balances.hasPositiveBalance(userId))
-		)
-			return next();
-		await ctx.reply(NO_CREDITS_MESSAGE);
+		const gate = requireCredits(userId);
+		if (!payments) return gate(ctx, next);
+		return payments.commands.middleware()(ctx, () => gate(ctx, next));
 	});
 
 	guarded.command("start", (ctx) => ctx.reply(GREETING));

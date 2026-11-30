@@ -9,7 +9,20 @@ export type RecordUsageInput = {
 	readonly billable: boolean;
 };
 
+export type GrantPaymentInput = {
+	readonly userId: number;
+	readonly chargeId: string;
+	readonly stars: number;
+	readonly credits: bigint;
+	readonly payload: string;
+};
+
+export type GrantPaymentResult =
+	| { readonly kind: "granted"; readonly balance: bigint }
+	| { readonly kind: "duplicate" };
+
 export type CreditLedger = {
+	grantPayment(input: GrantPaymentInput): Promise<GrantPaymentResult>;
 	balanceOf(userId: number): Promise<bigint>;
 	recordUsage(input: RecordUsageInput): Promise<{ readonly charged: bigint }>;
 };
@@ -22,6 +35,25 @@ export const createPostgresLedger = ({
 }: {
 	readonly database: Pick<DataSource, "transaction" | "query">;
 }): CreditLedger => ({
+	grantPayment: ({ userId, chargeId, stars, credits, payload }) =>
+		database.transaction(async (manager) => {
+			const inserted: unknown[] = await manager.query(
+				`INSERT INTO payments (telegram_payment_charge_id, user_id, stars, credits, payload)
+				 VALUES ($1, $2, $3, $4::bigint, $5)
+				 ON CONFLICT (telegram_payment_charge_id) DO NOTHING
+				 RETURNING 1`,
+				[chargeId, userId, stars, String(credits), payload],
+			);
+			if (inserted.length === 0) return { kind: "duplicate" } as const;
+			const [row]: [BalanceRow] = await manager.query(
+				`INSERT INTO balances (user_id, credits) VALUES ($1, $2::bigint)
+				 ON CONFLICT (user_id) DO UPDATE
+				 SET credits = balances.credits + EXCLUDED.credits, updated_at = now()
+				 RETURNING credits::text AS credits`,
+				[userId, String(credits)],
+			);
+			return { kind: "granted", balance: BigInt(row.credits) } as const;
+		}),
 	balanceOf: async (userId) => {
 		const rows: BalanceRow[] = await database.query(
 			"SELECT credits::text AS credits FROM balances WHERE user_id = $1",

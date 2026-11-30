@@ -14,7 +14,7 @@ const setup = ({ balance = 0n }: { balance?: bigint } = {}) => {
 	const recordUsage = vi.fn<CreditLedger["recordUsage"]>(async () => ({
 		charged: 0n,
 	}));
-	const ledger: CreditLedger = {
+	const ledger: Pick<CreditLedger, "balanceOf" | "recordUsage"> = {
 		balanceOf: async () => balance,
 		recordUsage,
 	};
