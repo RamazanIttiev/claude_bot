@@ -1,5 +1,5 @@
 import { Composer, type Context } from "grammy";
-import type { ChatService, ReplyResult } from "./chat-service.js";
+import type { ChatService, Plan, ReplyResult } from "./chat-service.js";
 import { splitMessage } from "./split-message.js";
 
 export const CLEARED_MESSAGE = "Conversation cleared.";
@@ -9,27 +9,36 @@ export const ERROR_MESSAGE = "Something went wrong. Please try again.";
 export const tooLongMessage = (maxChars: number): string =>
 	`Your message is too long. The limit is ${maxChars} characters.`;
 
+const resetDate = (resetsAt: Date): string =>
+	resetsAt.toISOString().slice(0, 10);
+
 export const limitReachedMessage = ({
+	plan,
 	limit,
 	resetsAt,
 }: {
+	readonly plan: Plan;
 	readonly limit: number;
 	readonly resetsAt: Date;
 }): string =>
-	`You have used all ${limit} requests for this week. The limit resets on ${resetsAt.toISOString().slice(0, 10)} at 00:00 UTC.`;
+	plan === "premium"
+		? `You have used all ${limit} requests for today. The limit resets on ${resetDate(resetsAt)} at 00:00 UTC.`
+		: `You have used all ${limit} requests for this week. The limit resets on ${resetDate(resetsAt)} at 00:00 UTC. Send /buy to get Premium, which has a daily limit instead.`;
 
 export const UNLIMITED_MESSAGE = "You have unlimited requests.";
 
 export const usageMessage = ({
+	plan,
 	used,
 	limit,
 	resetsAt,
 }: {
+	readonly plan: Plan;
 	readonly used: number;
 	readonly limit: number;
 	readonly resetsAt: Date;
 }): string =>
-	`Weekly Requests: ${used}/${limit}\nResets on ${resetsAt.toISOString().slice(0, 10)} at 00:00 UTC.`;
+	`${plan === "premium" ? "Daily" : "Weekly"} Requests: ${used}/${limit}\nResets on ${resetDate(resetsAt)} at 00:00 UTC.`;
 
 const textOf = (result: ReplyResult): string => {
 	if (result.kind === "too_long") return tooLongMessage(result.maxChars);

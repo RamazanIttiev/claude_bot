@@ -3,6 +3,7 @@ import type { BotLogger } from "../bot/create-bot.js";
 import { describeError } from "../bot/describe-error.js";
 import type { Pack } from "../config/env.js";
 import type { CreditLedger } from "../credits/ledger.js";
+import type { PremiumPass } from "../premium/premium-pass.js";
 
 const STARS_CURRENCY = "XTR";
 
@@ -16,6 +17,14 @@ export const CREDITING_FAILED_MESSAGE =
 	"Your payment was received but crediting failed. Please contact support with /paysupport.";
 const DECLINED_ORDER_MESSAGE =
 	"This credit pack is no longer available. Please send /buy again.";
+
+export const PREMIUM_PAYLOAD = "premium:30d";
+export const PREMIUM_FAILED_MESSAGE =
+	"Your payment was received but activating Premium failed. Please contact support with /paysupport.";
+const PREMIUM_TITLE = "Premium, 30 days";
+
+export const premiumGrantedMessage = (expiresAt: Date): string =>
+	`Thank you! Premium is active until ${expiresAt.toISOString().slice(0, 16).replace("T", " ")} UTC.`;
 
 export const invoicePayload = (stars: number): string => `pack:${stars}`;
 
@@ -36,12 +45,18 @@ type Order = {
 export const createPaymentHandlers = ({
 	packs,
 	ledger,
+	premium,
+	premiumStars,
+	clock,
 	logger,
 	paySupportText,
 	termsText,
 }: {
 	readonly packs: readonly Pack[];
 	readonly ledger: Pick<CreditLedger, "grantPayment">;
+	readonly premium: Pick<PremiumPass, "grant">;
+	readonly premiumStars: number;
+	readonly clock: () => Date;
 	readonly logger: BotLogger;
 	readonly paySupportText: string;
 	readonly termsText: string;
@@ -58,10 +73,15 @@ export const createPaymentHandlers = ({
 				)
 			: undefined;
 
+	const isPremiumOrder = (order: Order): boolean =>
+		order.currency === STARS_CURRENCY &&
+		order.invoice_payload === PREMIUM_PAYLOAD &&
+		order.total_amount === premiumStars;
+
 	const updates = new Composer<Context>();
 
 	updates.on("pre_checkout_query", (ctx) =>
-		packFor(ctx.preCheckoutQuery)
+		isPremiumOrder(ctx.preCheckoutQuery) || packFor(ctx.preCheckoutQuery)
 			? ctx.answerPreCheckoutQuery(true)
 			: ctx.answerPreCheckoutQuery(false, {
 					error_message: DECLINED_ORDER_MESSAGE,
@@ -77,6 +97,33 @@ export const createPaymentHandlers = ({
 			stars: payment.total_amount,
 			payload: payment.invoice_payload,
 		};
+		if (isPremiumOrder(payment)) {
+			const granted = await premium
+				.grant({
+					userId: context.userId,
+					chargeId,
+					stars: context.stars,
+					payload: context.payload,
+					now: clock(),
+				})
+				.catch((error: unknown) => {
+					logger.error("Granting Premium for a paid order failed", {
+						...context,
+						error: describeError(error),
+					});
+					return undefined;
+				});
+			if (!granted) {
+				await ctx.reply(`${PREMIUM_FAILED_MESSAGE} Payment id: ${chargeId}`);
+				return;
+			}
+			await ctx.reply(
+				granted.kind === "duplicate"
+					? ALREADY_CREDITED_MESSAGE
+					: premiumGrantedMessage(granted.expiresAt),
+			);
+			return;
+		}
 		const pack = packFor(payment);
 		if (!pack) {
 			logger.error("Payment matches no configured pack", context);
@@ -110,17 +157,14 @@ export const createPaymentHandlers = ({
 			await ctx.reply(PRIVATE_ONLY_MESSAGE);
 			return;
 		}
-		for (const pack of packs) {
-			const label = `${pack.credits} credits`;
-			await ctx.replyWithInvoice(
-				label,
-				`Top up ${pack.credits} credits for ${pack.stars} Telegram Stars.`,
-				invoicePayload(pack.stars),
-				STARS_CURRENCY,
-				[{ label, amount: pack.stars }],
-				{ provider_token: "" },
-			);
-		}
+		await ctx.replyWithInvoice(
+			PREMIUM_TITLE,
+			`30 days of Premium: a daily request limit instead of the weekly one. Costs ${premiumStars} Telegram Stars. It does not renew by itself.`,
+			PREMIUM_PAYLOAD,
+			STARS_CURRENCY,
+			[{ label: PREMIUM_TITLE, amount: premiumStars }],
+			{ provider_token: "" },
+		);
 	});
 
 	commands.command("paysupport", (ctx) => ctx.reply(paySupportText));

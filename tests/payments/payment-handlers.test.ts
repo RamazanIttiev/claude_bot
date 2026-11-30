@@ -12,9 +12,16 @@ import {
 	createPaymentHandlers,
 	creditedMessage,
 	invoicePayload,
+	PREMIUM_FAILED_MESSAGE,
+	PREMIUM_PAYLOAD,
 	PRIVATE_ONLY_MESSAGE,
+	premiumGrantedMessage,
 	REJECTED_PAYMENT_MESSAGE,
 } from "../../src/payments/payment-handlers.js";
+import type {
+	PremiumGrantResult,
+	PremiumPass,
+} from "../../src/premium/premium-pass.js";
 
 const botInfo: BotInfo = {
 	id: 99,
@@ -104,10 +111,18 @@ const paymentUpdate = ({
 	},
 });
 
+const PREMIUM_STARS = 250;
+const NOW = new Date("2026-12-02T10:00:00Z");
+const EXPIRES = new Date("2027-01-01T10:00:00Z");
+
 const setup = ({
+	premiumGrant = { kind: "granted", expiresAt: EXPIRES } as PremiumGrantResult,
+	premiumGrantError,
 	grant = { kind: "granted", balance: 1_000_000n } as GrantPaymentResult,
 	grantError,
 }: {
+	readonly premiumGrant?: PremiumGrantResult;
+	readonly premiumGrantError?: Error;
 	readonly grant?: GrantPaymentResult;
 	readonly grantError?: Error;
 } = {}) => {
@@ -115,6 +130,12 @@ const setup = ({
 		grantPayment: vi.fn(async () => {
 			if (grantError) throw grantError;
 			return grant;
+		}),
+	};
+	const premium: Pick<PremiumPass, "grant"> = {
+		grant: vi.fn(async () => {
+			if (premiumGrantError) throw premiumGrantError;
+			return premiumGrant;
 		}),
 	};
 	const logger = { error: vi.fn() };
@@ -132,38 +153,39 @@ const setup = ({
 	const handlers = createPaymentHandlers({
 		packs: PACKS,
 		ledger,
+		premium,
+		premiumStars: PREMIUM_STARS,
+		clock: () => NOW,
 		logger,
 		paySupportText: "support text",
 		termsText: "terms text",
 	});
 	bot.use(handlers.updates);
 	bot.use(handlers.commands);
-	return { bot, ledger, logger, sent };
+	return { bot, ledger, premium, logger, sent };
 };
 
 describe("/buy", () => {
-	it("sends one Stars invoice per pack in a private chat", async () => {
+	it("sends one Premium Stars invoice in a private chat", async () => {
 		const { bot, sent } = setup();
 
 		await bot.handleUpdate(commandUpdate("buy"));
 
-		expect(sent.map((call) => call.method)).toEqual([
-			"sendInvoice",
-			"sendInvoice",
+		expect(sent).toEqual([
+			{
+				method: "sendInvoice",
+				payload: {
+					chat_id: 7,
+					title: "Premium, 30 days",
+					description:
+						"30 days of Premium: a daily request limit instead of the weekly one. Costs 250 Telegram Stars. It does not renew by itself.",
+					payload: PREMIUM_PAYLOAD,
+					provider_token: "",
+					currency: "XTR",
+					prices: [{ label: "Premium, 30 days", amount: 250 }],
+				},
+			},
 		]);
-		expect(sent[0]?.payload).toEqual({
-			chat_id: 7,
-			title: "1000000 credits",
-			description: "Top up 1000000 credits for 100 Telegram Stars.",
-			payload: "pack:100",
-			provider_token: "",
-			currency: "XTR",
-			prices: [{ label: "1000000 credits", amount: 100 }],
-		});
-		expect(sent[1]?.payload).toMatchObject({
-			payload: "pack:500",
-			prices: [{ label: "6000000 credits", amount: 500 }],
-		});
 	});
 
 	it("refuses to sell outside a private chat", async () => {
@@ -177,6 +199,160 @@ describe("/buy", () => {
 				payload: expect.objectContaining({ text: PRIVATE_ONLY_MESSAGE }),
 			},
 		]);
+	});
+});
+
+describe("Premium checkout", () => {
+	it("approves a pre-checkout query that matches the Premium invoice", async () => {
+		const { bot, sent } = setup();
+
+		await bot.handleUpdate(
+			preCheckoutUpdate({
+				total_amount: PREMIUM_STARS,
+				invoice_payload: PREMIUM_PAYLOAD,
+			}),
+		);
+
+		expect(sent).toEqual([
+			{
+				method: "answerPreCheckoutQuery",
+				payload: { pre_checkout_query_id: "query-1", ok: true },
+			},
+		]);
+	});
+
+	it.each([
+		["a different amount", { total_amount: 1 }],
+		["a different currency", { currency: "USD" }],
+	])("declines a Premium pre-checkout query with %s", async (_name, change) => {
+		const { bot, sent } = setup();
+
+		await bot.handleUpdate(
+			preCheckoutUpdate({
+				total_amount: PREMIUM_STARS,
+				invoice_payload: PREMIUM_PAYLOAD,
+				...change,
+			}),
+		);
+
+		expect(sent[0]?.payload).toMatchObject({ ok: false });
+	});
+
+	it("grants Premium for a matching payment and tells the user until when", async () => {
+		const { bot, premium, ledger, sent } = setup();
+
+		await bot.handleUpdate(
+			paymentUpdate({
+				total_amount: PREMIUM_STARS,
+				invoice_payload: PREMIUM_PAYLOAD,
+				telegram_payment_charge_id: "charge-9",
+			}),
+		);
+
+		expect(premium.grant).toHaveBeenCalledExactlyOnceWith({
+			userId: 7,
+			chargeId: "charge-9",
+			stars: PREMIUM_STARS,
+			payload: PREMIUM_PAYLOAD,
+			now: NOW,
+		});
+		expect(ledger.grantPayment).not.toHaveBeenCalled();
+		expect(sent).toEqual([
+			{
+				method: "sendMessage",
+				payload: expect.objectContaining({
+					text: premiumGrantedMessage(EXPIRES),
+				}),
+			},
+		]);
+		expect(premiumGrantedMessage(EXPIRES)).toBe(
+			"Thank you! Premium is active until 2027-01-01 10:00 UTC.",
+		);
+	});
+
+	it("says a repeated payment was already handled", async () => {
+		const { bot, sent } = setup({ premiumGrant: { kind: "duplicate" } });
+
+		await bot.handleUpdate(
+			paymentUpdate({
+				total_amount: PREMIUM_STARS,
+				invoice_payload: PREMIUM_PAYLOAD,
+			}),
+		);
+
+		expect(sent[0]?.payload).toMatchObject({
+			text: ALREADY_CREDITED_MESSAGE,
+		});
+	});
+
+	it("logs and points to support when the grant fails", async () => {
+		const { bot, logger, sent } = setup({
+			premiumGrantError: new Error("db down"),
+		});
+
+		await bot.handleUpdate(
+			paymentUpdate({
+				total_amount: PREMIUM_STARS,
+				invoice_payload: PREMIUM_PAYLOAD,
+				telegram_payment_charge_id: "charge-9",
+			}),
+		);
+
+		expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+			"Granting Premium for a paid order failed",
+			{
+				userId: 7,
+				chargeId: "charge-9",
+				stars: PREMIUM_STARS,
+				payload: PREMIUM_PAYLOAD,
+				error: "Error: db down",
+			},
+		);
+		expect(sent[0]?.payload).toMatchObject({
+			text: `${PREMIUM_FAILED_MESSAGE} Payment id: charge-9`,
+		});
+	});
+
+	it("does not grant Premium for a payment with the wrong amount", async () => {
+		const { bot, premium, logger } = setup();
+
+		await bot.handleUpdate(
+			paymentUpdate({
+				total_amount: 1,
+				invoice_payload: PREMIUM_PAYLOAD,
+			}),
+		);
+
+		expect(premium.grant).not.toHaveBeenCalled();
+		expect(logger.error).toHaveBeenCalled();
+	});
+
+	it("declines a pre-checkout and grants nothing when only the Premium price matches another payload", async () => {
+		const { bot, premium, sent } = setup();
+
+		await bot.handleUpdate(
+			preCheckoutUpdate({ total_amount: PREMIUM_STARS, invoice_payload: "x" }),
+		);
+		await bot.handleUpdate(
+			paymentUpdate({ total_amount: PREMIUM_STARS, invoice_payload: "x" }),
+		);
+
+		expect(sent[0]?.payload).toMatchObject({ ok: false });
+		expect(premium.grant).not.toHaveBeenCalled();
+	});
+
+	it("does not grant Premium for a payment in another currency", async () => {
+		const { bot, premium } = setup();
+
+		await bot.handleUpdate(
+			paymentUpdate({
+				currency: "USD",
+				total_amount: PREMIUM_STARS,
+				invoice_payload: PREMIUM_PAYLOAD,
+			}),
+		);
+
+		expect(premium.grant).not.toHaveBeenCalled();
 	});
 });
 

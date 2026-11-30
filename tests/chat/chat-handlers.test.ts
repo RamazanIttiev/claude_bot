@@ -73,6 +73,7 @@ const setup = ({
 	replyError,
 	usageResult = {
 		kind: "quota",
+		plan: "free",
 		used: 1,
 		limit: 50,
 		resetsAt: new Date("2026-12-07T00:00:00Z"),
@@ -152,11 +153,46 @@ describe("/usage", () => {
 	it("formats the counter with the reset date", () => {
 		expect(
 			usageMessage({
+				plan: "free",
 				used: 50,
 				limit: 50,
 				resetsAt: new Date("2026-12-14T00:00:00Z"),
 			}),
 		).toBe("Weekly Requests: 50/50\nResets on 2026-12-14 at 00:00 UTC.");
+	});
+});
+
+describe("premium messages", () => {
+	const resetsAt = new Date("2026-12-03T00:00:00Z");
+
+	it("formats the premium counter as daily requests", () => {
+		expect(
+			usageMessage({ plan: "premium", used: 3, limit: 50, resetsAt }),
+		).toBe("Daily Requests: 3/50\nResets on 2026-12-03 at 00:00 UTC.");
+	});
+
+	it("tells a premium user when the daily limit resets, without offering /buy", () => {
+		expect(limitReachedMessage({ plan: "premium", limit: 50, resetsAt })).toBe(
+			"You have used all 50 requests for today. The limit resets on 2026-12-03 at 00:00 UTC.",
+		);
+	});
+
+	it("answers /usage for a premium user with the daily counter", async () => {
+		const { bot, sent } = setup({
+			usageResult: {
+				kind: "quota",
+				plan: "premium",
+				used: 3,
+				limit: 50,
+				resetsAt,
+			},
+		});
+
+		await bot.handleUpdate(textUpdate("/usage", 7));
+
+		expect(sent[0]?.payload.text).toBe(
+			"Daily Requests: 3/50\nResets on 2026-12-03 at 00:00 UTC.",
+		);
 	});
 });
 
@@ -228,15 +264,21 @@ describe("chat handlers", () => {
 	it("tells the user when the weekly limit is used up and when it resets", async () => {
 		const resetsAt = new Date("2026-12-07T00:00:00Z");
 		const { bot, sent } = setup({
-			result: { kind: "limit_reached", used: 50, limit: 50, resetsAt },
+			result: {
+				kind: "limit_reached",
+				plan: "free",
+				used: 50,
+				limit: 50,
+				resetsAt,
+			},
 		});
 
 		await bot.handleUpdate(textUpdate("x"));
 
 		expect(sent[1]?.payload.text).toBe(
-			"You have used all 50 requests for this week. The limit resets on 2026-12-07 at 00:00 UTC.",
+			"You have used all 50 requests for this week. The limit resets on 2026-12-07 at 00:00 UTC. Send /buy to get Premium, which has a daily limit instead.",
 		);
-		expect(limitReachedMessage({ limit: 50, resetsAt })).toBe(
+		expect(limitReachedMessage({ plan: "free", limit: 50, resetsAt })).toBe(
 			sent[1]?.payload.text,
 		);
 	});

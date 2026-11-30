@@ -7,6 +7,7 @@ import type {
 	CompletionRequest,
 } from "../../src/claude/claude-client.js";
 import type { Billing } from "../../src/credits/billing.js";
+import type { PremiumPass } from "../../src/premium/premium-pass.js";
 import type {
 	QuotaResult,
 	RequestQuota,
@@ -14,6 +15,7 @@ import type {
 
 const NOW = new Date("2026-12-02T10:00:00Z");
 const RESETS_AT = new Date("2026-12-07T00:00:00Z");
+const TOMORROW = new Date("2026-12-03T00:00:00Z");
 const allowed: QuotaResult = {
 	allowed: true,
 	used: 1,
@@ -40,6 +42,7 @@ const setup = ({
 	recordFails = false,
 	quotaResult = allowed,
 	ownerIds = [],
+	premiumActive = false,
 }: {
 	maxInputChars?: number;
 	historyMaxMessages?: number;
@@ -47,6 +50,7 @@ const setup = ({
 	recordFails?: boolean;
 	quotaResult?: QuotaResult;
 	ownerIds?: readonly number[];
+	premiumActive?: boolean;
 } = {}) => {
 	const complete = vi.fn<ClaudeClient["complete"]>(async () => reply);
 	const history = createInMemoryHistory();
@@ -59,11 +63,22 @@ const setup = ({
 		limit: 50,
 		resetsAt: RESETS_AT,
 	}));
+	const premiumTryConsume = vi.fn<RequestQuota["tryConsume"]>(
+		async () => quotaResult,
+	);
+	const premiumUsage = vi.fn<RequestQuota["usage"]>(async () => ({
+		used: 7,
+		limit: 50,
+		resetsAt: TOMORROW,
+	}));
+	const isActive = vi.fn<PremiumPass["isActive"]>(async () => premiumActive);
 	const chat = createChatService({
 		claude: { complete },
 		billing: { record },
 		history,
-		quota: { tryConsume, usage },
+		freeQuota: { tryConsume, usage },
+		premiumQuota: { tryConsume: premiumTryConsume, usage: premiumUsage },
+		premium: { isActive },
 		ownerIds,
 		clock: () => NOW,
 		systemPrompt: "SYS",
@@ -75,7 +90,18 @@ const setup = ({
 		if (!call) throw new Error("claude was not called");
 		return call[0];
 	};
-	return { chat, history, complete, record, tryConsume, usage, lastRequest };
+	return {
+		chat,
+		history,
+		complete,
+		record,
+		tryConsume,
+		usage,
+		premiumTryConsume,
+		premiumUsage,
+		isActive,
+		lastRequest,
+	};
 };
 
 describe("chat service", () => {
@@ -161,6 +187,7 @@ describe("chat service", () => {
 
 		expect(result).toEqual({
 			kind: "limit_reached",
+			plan: "free",
 			used: 50,
 			limit: 50,
 			resetsAt: RESETS_AT,
@@ -286,6 +313,89 @@ describe("chat service", () => {
 		expect(lastRequest().messages).toEqual([{ role: "user", content: "new" }]);
 	});
 
+	describe("premium", () => {
+		it("counts a premium user's request on the daily counter, not the weekly one", async () => {
+			const { chat, tryConsume, premiumTryConsume, isActive } = setup({
+				premiumActive: true,
+			});
+
+			const result = await chat.reply({ userId: 5, text: "hi" });
+
+			expect(result.kind).toBe("reply");
+			expect(isActive).toHaveBeenCalledExactlyOnceWith({
+				userId: 5,
+				now: NOW,
+			});
+			expect(premiumTryConsume).toHaveBeenCalledExactlyOnceWith({
+				userId: 5,
+				now: NOW,
+			});
+			expect(tryConsume).not.toHaveBeenCalled();
+		});
+
+		it("does not check premium for a free user's quota beyond one lookup", async () => {
+			const { chat, premiumTryConsume } = setup();
+
+			await chat.reply({ userId: 5, text: "hi" });
+
+			expect(premiumTryConsume).not.toHaveBeenCalled();
+		});
+
+		it("stops a premium user over the daily limit and says it is the premium plan", async () => {
+			const refused: QuotaResult = {
+				allowed: false,
+				used: 50,
+				limit: 50,
+				resetsAt: TOMORROW,
+			};
+			const { chat, complete } = setup({
+				premiumActive: true,
+				quotaResult: refused,
+			});
+
+			const result = await chat.reply({ userId: 1, text: "hi" });
+
+			expect(result).toEqual({
+				kind: "limit_reached",
+				plan: "premium",
+				used: 50,
+				limit: 50,
+				resetsAt: TOMORROW,
+			});
+			expect(complete).not.toHaveBeenCalled();
+		});
+
+		it("does not look up premium for owners or for over-long messages", async () => {
+			const owner = setup({ ownerIds: [9] });
+			const long = setup({ maxInputChars: 1 });
+
+			await owner.chat.reply({ userId: 9, text: "hi" });
+			await long.chat.reply({ userId: 1, text: "hi" });
+
+			expect(owner.isActive).not.toHaveBeenCalled();
+			expect(long.isActive).not.toHaveBeenCalled();
+		});
+
+		it("shows the daily counter in usage", async () => {
+			const { chat, premiumUsage, usage } = setup({ premiumActive: true });
+
+			const result = await chat.usage(1);
+
+			expect(result).toEqual({
+				kind: "quota",
+				plan: "premium",
+				used: 7,
+				limit: 50,
+				resetsAt: TOMORROW,
+			});
+			expect(premiumUsage).toHaveBeenCalledExactlyOnceWith({
+				userId: 1,
+				now: NOW,
+			});
+			expect(usage).not.toHaveBeenCalled();
+		});
+	});
+
 	describe("usage", () => {
 		it("shows a user their weekly requests without consuming one", async () => {
 			const { chat, usage, tryConsume } = setup();
@@ -294,6 +404,7 @@ describe("chat service", () => {
 
 			expect(result).toEqual({
 				kind: "quota",
+				plan: "free",
 				used: 4,
 				limit: 50,
 				resetsAt: RESETS_AT,

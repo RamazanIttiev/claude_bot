@@ -31,6 +31,10 @@ import { type CreditLedger, createPostgresLedger } from "../credits/ledger.js";
 import { DATA_SOURCE, REDIS_CLIENT } from "../infra/infra.module.js";
 import { createPaymentHandlers } from "../payments/payment-handlers.js";
 import {
+	createPremiumPass,
+	type PremiumPass,
+} from "../premium/premium-pass.js";
+import {
 	createRequestQuota,
 	type RequestQuota,
 } from "../quota/request-quota.js";
@@ -49,6 +53,8 @@ const PAYMENT_HANDLERS = Symbol("PAYMENT_HANDLERS");
 const RATE_LIMIT_KEY_PREFIX = "ratelimit:";
 export const CREDIT_LEDGER = Symbol("CREDIT_LEDGER");
 const REQUEST_QUOTA = Symbol("REQUEST_QUOTA");
+const PREMIUM_QUOTA = Symbol("PREMIUM_QUOTA");
+const PREMIUM_PASS = Symbol("PREMIUM_PASS");
 const CLAUDE_REQUEST = { timeoutMs: 60_000, maxRetries: 2 };
 
 class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
@@ -95,8 +101,25 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 			useFactory: (config: AppConfig, dataSource: DataSource): RequestQuota =>
 				createRequestQuota({
 					database: dataSource,
-					weeklyLimit: config.freeWeeklyRequests,
+					limit: config.freeWeeklyRequests,
+					period: "week",
 				}),
+		},
+		{
+			provide: PREMIUM_QUOTA,
+			inject: [APP_CONFIG, DATA_SOURCE],
+			useFactory: (config: AppConfig, dataSource: DataSource): RequestQuota =>
+				createRequestQuota({
+					database: dataSource,
+					limit: config.premiumDailyRequests,
+					period: "day",
+				}),
+		},
+		{
+			provide: PREMIUM_PASS,
+			inject: [DATA_SOURCE],
+			useFactory: (dataSource: DataSource): PremiumPass =>
+				createPremiumPass({ database: dataSource }),
 		},
 		{
 			provide: RATE_LIMITER,
@@ -130,19 +153,25 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 				BILLING,
 				HISTORY_STORE,
 				REQUEST_QUOTA,
+				PREMIUM_QUOTA,
+				PREMIUM_PASS,
 			],
 			useFactory: (
 				config: AppConfig,
 				claude: ClaudeClient,
 				billing: Billing,
 				history: HistoryStore,
-				quota: RequestQuota,
+				freeQuota: RequestQuota,
+				premiumQuota: RequestQuota,
+				premium: PremiumPass,
 			): ChatService =>
 				createChatService({
 					claude,
 					billing,
 					history,
-					quota,
+					freeQuota,
+					premiumQuota,
+					premium,
 					ownerIds: config.ownerTelegramIds,
 					clock: () => new Date(),
 					systemPrompt: config.systemPrompt,
@@ -152,11 +181,18 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 		},
 		{
 			provide: PAYMENT_HANDLERS,
-			inject: [APP_CONFIG, CREDIT_LEDGER],
-			useFactory: (config: AppConfig, ledger: CreditLedger) =>
+			inject: [APP_CONFIG, CREDIT_LEDGER, PREMIUM_PASS],
+			useFactory: (
+				config: AppConfig,
+				ledger: CreditLedger,
+				premium: PremiumPass,
+			) =>
 				createPaymentHandlers({
 					packs: config.packs,
 					ledger,
+					premium,
+					premiumStars: config.premiumStars,
+					clock: () => new Date(),
 					logger: new Logger("Payments"),
 					paySupportText: config.paySupportText,
 					termsText: config.termsText,

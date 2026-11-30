@@ -327,6 +327,10 @@ describe("credit migrations", () => {
 	it("can be reverted and applied again", async () => {
 		const runner = dataSource.createQueryRunner();
 		await dataSource.undoLastMigration();
+		expect(await runner.hasTable("premium_payments")).toBe(false);
+		expect(await runner.hasTable("premium_access")).toBe(false);
+		expect(await runner.hasTable("daily_request_usage")).toBe(false);
+		await dataSource.undoLastMigration();
 		expect(await runner.hasTable("request_usage")).toBe(false);
 		await dataSource.undoLastMigration();
 		expect(await runner.hasTable("payments")).toBe(false);

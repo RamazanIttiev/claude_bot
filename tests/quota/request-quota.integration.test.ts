@@ -28,7 +28,11 @@ beforeEach(async () => {
 });
 
 const quota = () =>
-	createRequestQuota({ database: dataSource, weeklyLimit: WEEKLY_LIMIT });
+	createRequestQuota({
+		database: dataSource,
+		limit: WEEKLY_LIMIT,
+		period: "week",
+	});
 
 describe("weekly request quota", () => {
 	it("allows a first request and reports one of the weekly limit used", async () => {
@@ -181,5 +185,86 @@ describe("weekly request quota", () => {
 
 			expect(result).toMatchObject({ used: 0 });
 		});
+	});
+});
+
+const DAILY_LIMIT = 2;
+const THURSDAY = new Date("2026-12-03T00:00:00Z");
+
+const daily = () =>
+	createRequestQuota({
+		database: dataSource,
+		limit: DAILY_LIMIT,
+		period: "day",
+	});
+
+describe("daily request quota", () => {
+	it("counts requests and resets at the next 00:00 UTC", async () => {
+		const result = await daily().tryConsume({ userId: 1, now: WEDNESDAY });
+
+		expect(result).toEqual({
+			allowed: true,
+			used: 1,
+			limit: DAILY_LIMIT,
+			resetsAt: THURSDAY,
+		});
+	});
+
+	it("refuses after the daily limit without counting the refusal", async () => {
+		const requests = daily();
+		await requests.tryConsume({ userId: 1, now: WEDNESDAY });
+		await requests.tryConsume({ userId: 1, now: WEDNESDAY });
+
+		const refused = await requests.tryConsume({ userId: 1, now: WEDNESDAY });
+		const nextDay = await requests.tryConsume({ userId: 1, now: THURSDAY });
+
+		expect(refused).toEqual({
+			allowed: false,
+			used: DAILY_LIMIT,
+			limit: DAILY_LIMIT,
+			resetsAt: THURSDAY,
+		});
+		expect(nextDay).toMatchObject({ allowed: true, used: 1 });
+	});
+
+	it("starts a new day at exactly 00:00 UTC", async () => {
+		const requests = daily();
+		const lastMoment = new Date("2026-12-02T23:59:59.999Z");
+		await requests.tryConsume({ userId: 1, now: lastMoment });
+		await requests.tryConsume({ userId: 1, now: lastMoment });
+
+		const sameDay = await requests.tryConsume({ userId: 1, now: lastMoment });
+		const newDay = await requests.tryConsume({ userId: 1, now: THURSDAY });
+
+		expect(sameDay).toMatchObject({ allowed: false });
+		expect(newDay).toMatchObject({ allowed: true, used: 1 });
+	});
+
+	it("has its own counter, separate from the weekly one", async () => {
+		const requests = daily();
+		for (let request = 0; request < WEEKLY_LIMIT; request += 1)
+			await quota().tryConsume({ userId: 1, now: WEDNESDAY });
+
+		const result = await requests.tryConsume({ userId: 1, now: WEDNESDAY });
+
+		expect(result).toMatchObject({ allowed: true, used: 1 });
+		expect(await quota().usage({ userId: 1, now: WEDNESDAY })).toMatchObject({
+			used: WEEKLY_LIMIT,
+		});
+	});
+
+	it("reports usage without consuming", async () => {
+		const requests = daily();
+		await requests.tryConsume({ userId: 1, now: WEDNESDAY });
+
+		const first = await requests.usage({ userId: 1, now: WEDNESDAY });
+		const second = await requests.usage({ userId: 1, now: WEDNESDAY });
+
+		expect(first).toEqual({
+			used: 1,
+			limit: DAILY_LIMIT,
+			resetsAt: THURSDAY,
+		});
+		expect(second).toEqual(first);
 	});
 });

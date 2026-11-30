@@ -16,7 +16,10 @@ import {
 	InfraModule,
 	REDIS_CLIENT,
 } from "../../src/infra/infra.module.js";
-import { ALREADY_CREDITED_MESSAGE } from "../../src/payments/payment-handlers.js";
+import {
+	ALREADY_CREDITED_MESSAGE,
+	PREMIUM_PAYLOAD,
+} from "../../src/payments/payment-handlers.js";
 import { balances, clearTables, usageRows } from "../support/db.js";
 
 const config: AppConfig = {
@@ -43,6 +46,8 @@ const config: AppConfig = {
 	paySupportText: "support",
 	termsText: "terms",
 	freeWeeklyRequests: 2,
+	premiumStars: 250,
+	premiumDailyRequests: 50,
 	rateLimit: { limit: 10, windowMs: 60_000 },
 };
 
@@ -272,6 +277,53 @@ describe("BotModule", () => {
 			expect(await balances(dataSource)).toEqual([
 				{ userId: 4, credits: 1_000_000n },
 			]);
+			await moduleRef.close();
+		});
+
+		it("sells Premium end to end: a paid user gets the daily counter instead of the weekly one, and a repeated payment grants once", async () => {
+			const { moduleRef, complete, say, lastText, update } = await open({
+				premiumDailyRequests: 3,
+			});
+			const payment = {
+				update_id: 9,
+				message: {
+					message_id: 5,
+					date: 0,
+					chat: { id: 6, type: "private" as const, first_name: "U" },
+					from: { id: 6, is_bot: false, first_name: "U" },
+					successful_payment: {
+						currency: "XTR",
+						total_amount: 250,
+						invoice_payload: PREMIUM_PAYLOAD,
+						telegram_payment_charge_id: "charge-premium",
+						provider_payment_charge_id: "",
+					},
+				},
+			};
+			await say(6, "one");
+			await say(6, "two");
+			await say(6, "three");
+			expect(lastText()).toContain("You have used all 2 requests");
+
+			await update(payment);
+			expect(lastText()).toContain("Thank you! Premium is active until");
+			await update(payment);
+			expect(lastText()).toBe(ALREADY_CREDITED_MESSAGE);
+			await say(6, "four");
+			await update({
+				update_id: 10,
+				message: {
+					message_id: 6,
+					date: 0,
+					chat: { id: 6, type: "private", first_name: "U" },
+					from: { id: 6, is_bot: false, first_name: "U" },
+					text: "/usage",
+					entities: [{ type: "bot_command", offset: 0, length: 6 }],
+				},
+			});
+
+			expect(complete).toHaveBeenCalledTimes(3);
+			expect(lastText()).toMatch(/^Daily Requests: 1\/3\nResets on /);
 			await moduleRef.close();
 		});
 

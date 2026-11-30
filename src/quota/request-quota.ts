@@ -1,5 +1,8 @@
 import type { DataSource } from "typeorm";
-import { RequestUsageEntity } from "../database/entities/index.js";
+import {
+	DailyRequestUsageEntity,
+	RequestUsageEntity,
+} from "../database/entities/index.js";
 
 const DAY_MS = 86_400_000;
 const WEEK_DAYS = 7;
@@ -23,60 +26,71 @@ export type RequestQuota = {
 	tryConsume(input: { userId: number; now: Date }): Promise<QuotaResult>;
 };
 
+export type QuotaPeriod = "week" | "day";
+
+const dayStart = (now: Date): Date =>
+	new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+
 const weekStart = (now: Date): Date => {
 	const daysSinceMonday = (now.getUTCDay() + WEEK_DAYS - 1) % WEEK_DAYS;
-	return new Date(
-		Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) -
-			daysSinceMonday * DAY_MS,
-	);
+	return new Date(dayStart(now).getTime() - daysSinceMonday * DAY_MS);
 };
 
-const resetOf = (windowStart: Date): Date =>
-	new Date(windowStart.getTime() + WEEK_DAYS * DAY_MS);
+const PERIODS = {
+	week: { entity: RequestUsageEntity, start: weekStart, days: WEEK_DAYS },
+	day: { entity: DailyRequestUsageEntity, start: dayStart, days: 1 },
+} as const;
 
 export const createRequestQuota = ({
 	database,
-	weeklyLimit,
+	limit,
+	period,
 }: {
 	readonly database: Pick<DataSource, "transaction" | "getRepository">;
-	readonly weeklyLimit: number;
-}): RequestQuota => ({
-	usage: async ({ userId, now }) => {
-		const windowStart = weekStart(now);
-		const row = await database
-			.getRepository(RequestUsageEntity)
-			.findOneBy({ userId, windowStart });
-		return {
-			used: row?.count ?? 0,
-			limit: weeklyLimit,
-			resetsAt: resetOf(windowStart),
-		};
-	},
-	tryConsume: async ({ userId, now }) => {
-		const windowStart = weekStart(now);
-		const resetsAt = resetOf(windowStart);
-		return database.transaction(async (manager) => {
-			const windows = manager.getRepository(RequestUsageEntity);
-			await windows
-				.createQueryBuilder()
-				.insert()
-				.values({ userId, windowStart, count: 0 })
-				.orIgnore()
-				.execute();
-			const row = await windows.findOneOrFail({
-				where: { userId, windowStart },
-				lock: LOCK,
+	readonly limit: number;
+	readonly period: QuotaPeriod;
+}): RequestQuota => {
+	const { entity, start, days } = PERIODS[period];
+	const resetOf = (windowStart: Date): Date =>
+		new Date(windowStart.getTime() + days * DAY_MS);
+	return {
+		usage: async ({ userId, now }) => {
+			const windowStart = start(now);
+			const row = await database
+				.getRepository(entity)
+				.findOneBy({ userId, windowStart });
+			return {
+				used: row?.count ?? 0,
+				limit: limit,
+				resetsAt: resetOf(windowStart),
+			};
+		},
+		tryConsume: async ({ userId, now }) => {
+			const windowStart = start(now);
+			const resetsAt = resetOf(windowStart);
+			return database.transaction(async (manager) => {
+				const windows = manager.getRepository(entity);
+				await windows
+					.createQueryBuilder()
+					.insert()
+					.values({ userId, windowStart, count: 0 })
+					.orIgnore()
+					.execute();
+				const row = await windows.findOneOrFail({
+					where: { userId, windowStart },
+					lock: LOCK,
+				});
+				if (row.count >= limit)
+					return {
+						allowed: false,
+						used: row.count,
+						limit: limit,
+						resetsAt,
+					};
+				const used = row.count + 1;
+				await windows.update({ userId, windowStart }, { count: used });
+				return { allowed: true, used, limit: limit, resetsAt };
 			});
-			if (row.count >= weeklyLimit)
-				return {
-					allowed: false,
-					used: row.count,
-					limit: weeklyLimit,
-					resetsAt,
-				};
-			const used = row.count + 1;
-			await windows.update({ userId, windowStart }, { count: used });
-			return { allowed: true, used, limit: weeklyLimit, resetsAt };
-		});
-	},
-});
+		},
+	};
+};

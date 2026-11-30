@@ -84,6 +84,11 @@ const envSchema = z.object({
 	PRICE_CACHE_READ_CREDITS_PER_MTOK: nonNegativeInt(200_000),
 	MARGIN_PERCENT: nonNegativeInt(50),
 	FREE_WEEKLY_REQUESTS: positiveInt(50),
+	PREMIUM_STARS: digits
+		.transform(Number)
+		.pipe(z.number().int().positive().max(MAX_STARS))
+		.default(250),
+	PREMIUM_DAILY_REQUESTS: positiveInt(50),
 	RATE_LIMIT_MESSAGES: positiveInt(10),
 	RATE_LIMIT_WINDOW_SECONDS: positiveInt(60),
 	TELEGRAM_ENVIRONMENT: z.enum(["prod", "test"]).default("prod"),
@@ -127,6 +132,8 @@ export type AppConfig = {
 	readonly paySupportText: string;
 	readonly termsText: string;
 	readonly freeWeeklyRequests: number;
+	readonly premiumStars: number;
+	readonly premiumDailyRequests: number;
 	readonly rateLimit: { readonly limit: number; readonly windowMs: number };
 };
 
@@ -175,6 +182,8 @@ export const parseEnv = (
 		paySupportText: result.data.PAYSUPPORT_TEXT,
 		termsText: result.data.TERMS_TEXT,
 		freeWeeklyRequests: result.data.FREE_WEEKLY_REQUESTS,
+		premiumStars: result.data.PREMIUM_STARS,
+		premiumDailyRequests: result.data.PREMIUM_DAILY_REQUESTS,
 		rateLimit: {
 			limit: result.data.RATE_LIMIT_MESSAGES,
 			windowMs: result.data.RATE_LIMIT_WINDOW_SECONDS * 1000,

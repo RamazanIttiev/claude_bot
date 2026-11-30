@@ -45,6 +45,45 @@ describe("parseEnv", () => {
 		).toThrowError(/FREE_WEEKLY_REQUESTS/);
 	});
 
+	it("defaults Premium to 250 Stars and 50 requests a day", () => {
+		const config = parseEnv(validEnv);
+
+		expect(config.premiumStars).toBe(250);
+		expect(config.premiumDailyRequests).toBe(50);
+	});
+
+	it("reads the Premium price and daily limit from the environment", () => {
+		const config = parseEnv({
+			...validEnv,
+			PREMIUM_STARS: "300",
+			PREMIUM_DAILY_REQUESTS: "80",
+		});
+
+		expect(config.premiumStars).toBe(300);
+		expect(config.premiumDailyRequests).toBe(80);
+	});
+
+	it.each(["PREMIUM_STARS", "PREMIUM_DAILY_REQUESTS"])(
+		"rejects a non-positive %s",
+		(name) => {
+			expect(() => parseEnv({ ...validEnv, [name]: "0" })).toThrowError(
+				new RegExp(name),
+			);
+		},
+	);
+
+	it("rejects a Premium price with trailing characters", () => {
+		expect(() =>
+			parseEnv({ ...validEnv, PREMIUM_STARS: "250abc" }),
+		).toThrowError(/PREMIUM_STARS/);
+	});
+
+	it("rejects a Premium price above the Stars maximum", () => {
+		expect(() =>
+			parseEnv({ ...validEnv, PREMIUM_STARS: "2147483648" }),
+		).toThrowError(/PREMIUM_STARS/);
+	});
+
 	it("fails fast and names every missing required variable", () => {
 		expect(() => parseEnv({})).toThrowError(
 			/TELEGRAM_BOT_TOKEN[\s\S]*DATABASE_URL[\s\S]*REDIS_URL[\s\S]*OWNER_TELEGRAM_IDS/,
