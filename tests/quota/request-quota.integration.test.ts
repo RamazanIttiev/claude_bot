@@ -1,0 +1,145 @@
+import type { DataSource } from "typeorm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createDataSource } from "../../src/database/data-source.js";
+import { createRequestQuota } from "../../src/quota/request-quota.js";
+import { clearTables } from "../support/db.js";
+
+const TEST_DATABASE_URL =
+	process.env.TEST_DATABASE_URL ?? "postgres://bot:bot@localhost:5433/bot";
+
+const WEEKLY_LIMIT = 3;
+const WEDNESDAY = new Date("2026-12-02T15:30:00Z");
+const NEXT_MONDAY = new Date("2026-12-07T00:00:00Z");
+
+let dataSource: DataSource;
+
+beforeAll(async () => {
+	dataSource = createDataSource({ url: TEST_DATABASE_URL });
+	await dataSource.initialize();
+	await dataSource.runMigrations();
+});
+
+afterAll(async () => {
+	await dataSource.destroy();
+});
+
+beforeEach(async () => {
+	await clearTables(dataSource);
+});
+
+const quota = () =>
+	createRequestQuota({ database: dataSource, weeklyLimit: WEEKLY_LIMIT });
+
+describe("weekly request quota", () => {
+	it("allows a first request and reports one of the weekly limit used", async () => {
+		const result = await quota().tryConsume({ userId: 1, now: WEDNESDAY });
+
+		expect(result).toEqual({
+			allowed: true,
+			used: 1,
+			limit: WEEKLY_LIMIT,
+			resetsAt: NEXT_MONDAY,
+		});
+	});
+
+	it("counts every allowed request up to the weekly limit", async () => {
+		const requests = quota();
+		await requests.tryConsume({ userId: 1, now: WEDNESDAY });
+		await requests.tryConsume({ userId: 1, now: WEDNESDAY });
+
+		const third = await requests.tryConsume({ userId: 1, now: WEDNESDAY });
+
+		expect(third).toEqual({
+			allowed: true,
+			used: 3,
+			limit: WEEKLY_LIMIT,
+			resetsAt: NEXT_MONDAY,
+		});
+	});
+
+	it("refuses the request after the limit and tells when the week resets", async () => {
+		const requests = quota();
+		for (let request = 0; request < WEEKLY_LIMIT; request += 1)
+			await requests.tryConsume({ userId: 1, now: WEDNESDAY });
+
+		const refused = await requests.tryConsume({ userId: 1, now: WEDNESDAY });
+
+		expect(refused).toEqual({
+			allowed: false,
+			used: WEEKLY_LIMIT,
+			limit: WEEKLY_LIMIT,
+			resetsAt: NEXT_MONDAY,
+		});
+	});
+
+	it("does not count refused requests", async () => {
+		const requests = quota();
+		for (let request = 0; request < WEEKLY_LIMIT + 2; request += 1)
+			await requests.tryConsume({ userId: 1, now: WEDNESDAY });
+
+		const nextWeek = await requests.tryConsume({
+			userId: 1,
+			now: NEXT_MONDAY,
+		});
+
+		expect(nextWeek).toMatchObject({ allowed: true, used: 1 });
+	});
+
+	it("starts a new week on Monday 00:00 UTC", async () => {
+		const requests = quota();
+		const sundayNight = new Date("2026-12-06T23:59:59.999Z");
+		for (let request = 0; request < WEEKLY_LIMIT; request += 1)
+			await requests.tryConsume({ userId: 1, now: sundayNight });
+
+		const stillThisWeek = await requests.tryConsume({
+			userId: 1,
+			now: sundayNight,
+		});
+		const mondayMorning = await requests.tryConsume({
+			userId: 1,
+			now: NEXT_MONDAY,
+		});
+
+		expect(stillThisWeek).toMatchObject({ allowed: false });
+		expect(mondayMorning).toEqual({
+			allowed: true,
+			used: 1,
+			limit: WEEKLY_LIMIT,
+			resetsAt: new Date("2026-12-14T00:00:00Z"),
+		});
+	});
+
+	it("counts the week from the Monday it started, including on a Monday", async () => {
+		const monday = new Date("2026-11-30T00:00:00Z");
+
+		const result = await quota().tryConsume({ userId: 1, now: monday });
+
+		expect(result).toMatchObject({
+			resetsAt: new Date("2026-12-07T00:00:00Z"),
+		});
+	});
+
+	it("keeps each user's count separate", async () => {
+		const requests = quota();
+		for (let request = 0; request < WEEKLY_LIMIT; request += 1)
+			await requests.tryConsume({ userId: 1, now: WEDNESDAY });
+
+		const otherUser = await requests.tryConsume({ userId: 2, now: WEDNESDAY });
+
+		expect(otherUser).toMatchObject({ allowed: true, used: 1 });
+	});
+
+	it("never lets simultaneous requests exceed the limit", async () => {
+		const requests = quota();
+
+		const results = await Promise.all(
+			Array.from({ length: WEEKLY_LIMIT + 4 }, () =>
+				requests.tryConsume({ userId: 1, now: WEDNESDAY }),
+			),
+		);
+
+		expect(results.filter((result) => result.allowed)).toHaveLength(
+			WEEKLY_LIMIT,
+		);
+	});
+});

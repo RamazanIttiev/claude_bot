@@ -29,9 +29,25 @@ describe("parseEnv", () => {
 		expect(config.databaseUrl).toBe(validEnv.DATABASE_URL);
 	});
 
+	it("defaults the free weekly request limit to 50", () => {
+		expect(parseEnv(validEnv).freeWeeklyRequests).toBe(50);
+	});
+
+	it("reads the free weekly request limit from FREE_WEEKLY_REQUESTS", () => {
+		expect(
+			parseEnv({ ...validEnv, FREE_WEEKLY_REQUESTS: "20" }).freeWeeklyRequests,
+		).toBe(20);
+	});
+
+	it.each(["0", "-1", "abc"])("rejects FREE_WEEKLY_REQUESTS %s", (value) => {
+		expect(() =>
+			parseEnv({ ...validEnv, FREE_WEEKLY_REQUESTS: value }),
+		).toThrowError(/FREE_WEEKLY_REQUESTS/);
+	});
+
 	it("fails fast and names every missing required variable", () => {
 		expect(() => parseEnv({})).toThrowError(
-			/TELEGRAM_BOT_TOKEN[\s\S]*ANTHROPIC_API_KEY[\s\S]*DATABASE_URL[\s\S]*REDIS_URL[\s\S]*OWNER_TELEGRAM_IDS/,
+			/TELEGRAM_BOT_TOKEN[\s\S]*DATABASE_URL[\s\S]*REDIS_URL[\s\S]*OWNER_TELEGRAM_IDS/,
 		);
 	});
 
@@ -58,11 +74,54 @@ describe("parseEnv", () => {
 	);
 
 	it("reports one problem per line with the variable name first", () => {
-		const { TELEGRAM_BOT_TOKEN, ANTHROPIC_API_KEY, ...rest } = validEnv;
+		const { TELEGRAM_BOT_TOKEN, DATABASE_URL, ...rest } = validEnv;
 
 		expect(() => parseEnv(rest)).toThrowError(
-			/^Invalid environment:\nTELEGRAM_BOT_TOKEN: [^\n]+\nANTHROPIC_API_KEY: [^\n]+$/,
+			/^Invalid environment:\nTELEGRAM_BOT_TOKEN: [^\n]+\nDATABASE_URL: [^\n]+$/,
 		);
+	});
+
+	it("uses the API key as the Claude credential", () => {
+		expect(parseEnv(validEnv).claudeAuth).toEqual({
+			kind: "api-key",
+			apiKey: "sk-test",
+		});
+	});
+
+	it("requires a Claude credential", () => {
+		const { ANTHROPIC_API_KEY, ...rest } = validEnv;
+
+		expect(() => parseEnv(rest)).toThrowError(
+			/^Invalid environment:\nANTHROPIC_API_KEY: [^\n]+$/,
+		);
+	});
+
+	it("uses the subscription token on the Telegram test environment", () => {
+		const { ANTHROPIC_API_KEY, ...rest } = validEnv;
+
+		expect(
+			parseEnv({
+				...rest,
+				TELEGRAM_ENVIRONMENT: "test",
+				CLAUDE_CODE_OAUTH_TOKEN: "oauth-1",
+			}).claudeAuth,
+		).toEqual({ kind: "subscription-token", token: "oauth-1" });
+	});
+
+	it("prefers the subscription token over the API key when both are set", () => {
+		expect(
+			parseEnv({
+				...validEnv,
+				TELEGRAM_ENVIRONMENT: "test",
+				CLAUDE_CODE_OAUTH_TOKEN: "oauth-1",
+			}).claudeAuth,
+		).toEqual({ kind: "subscription-token", token: "oauth-1" });
+	});
+
+	it("uses the subscription token on any Telegram environment", () => {
+		expect(
+			parseEnv({ ...validEnv, CLAUDE_CODE_OAUTH_TOKEN: "oauth-1" }).claudeAuth,
+		).toEqual({ kind: "subscription-token", token: "oauth-1" });
 	});
 
 	it("defaults the chat settings", () => {
@@ -170,9 +229,7 @@ describe("parseEnv", () => {
 	});
 
 	it("defaults to one credit pack", () => {
-		expect(parseEnv(validEnv).packs).toEqual([
-			{ stars: 100, credits: 1_000_000n },
-		]);
+		expect(parseEnv(validEnv).packs).toEqual([{ stars: 1, credits: 10_000n }]);
 	});
 
 	it("reads credit packs as stars:credits pairs", () => {

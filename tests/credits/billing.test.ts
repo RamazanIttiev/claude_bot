@@ -10,14 +10,11 @@ const usage: Usage = {
 	cacheReadInputTokens: 0,
 };
 
-const setup = ({ balance = 0n }: { balance?: bigint } = {}) => {
+const setup = () => {
 	const recordUsage = vi.fn<CreditLedger["recordUsage"]>(async () => ({
 		charged: 0n,
 	}));
-	const ledger: Pick<CreditLedger, "balanceOf" | "recordUsage"> = {
-		balanceOf: async () => balance,
-		recordUsage,
-	};
+	const ledger: Pick<CreditLedger, "recordUsage"> = { recordUsage };
 	const billing = createBilling({
 		ledger,
 		model: "the-model",
@@ -34,18 +31,6 @@ const setup = ({ balance = 0n }: { balance?: bigint } = {}) => {
 };
 
 describe("billing", () => {
-	it("says a user with credits has a positive balance", async () => {
-		const { billing } = setup({ balance: 1n });
-
-		expect(await billing.hasPositiveBalance(1)).toBe(true);
-	});
-
-	it("says a user with a zero balance does not", async () => {
-		const { billing } = setup({ balance: 0n });
-
-		expect(await billing.hasPositiveBalance(1)).toBe(false);
-	});
-
 	it("records usage priced with the margin as billable for a normal user", async () => {
 		const { billing, recordUsage } = setup();
 
