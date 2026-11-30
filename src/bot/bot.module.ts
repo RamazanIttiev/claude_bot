@@ -83,8 +83,10 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 			useFactory: (config: AppConfig, ledger: CreditLedger): Billing =>
 				createBilling({
 					ledger,
-					model: config.claudeModel,
-					rates: config.rates,
+					models: {
+						paid: { model: config.paidModel, rates: config.paidRates },
+						free: { model: config.freeModel, rates: config.freeRates },
+					},
 					marginPercent: config.marginPercent,
 					ownerIds: config.ownerTelegramIds,
 				}),
@@ -118,7 +120,7 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 						auth: config.claudeAuth,
 						...CLAUDE_REQUEST,
 					}),
-					model: config.claudeModel,
+					model: config.paidModel,
 					maxOutputTokens: config.maxOutputTokens,
 				}),
 		},
