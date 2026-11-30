@@ -30,7 +30,7 @@ const envSchema = z.object({
 	REDIS_URL: z.string().min(1),
 	OWNER_TELEGRAM_IDS: ownerIds,
 	CLAUDE_MODEL: z.string().min(1).default("claude-sonnet-5-5"),
-	CLAUDE_MAX_OUTPUT_TOKENS: positiveInt(1000),
+	CLAUDE_MAX_OUTPUT_TOKENS: positiveInt(4000),
 	MAX_INPUT_CHARS: positiveInt(4000),
 	HISTORY_MAX_MESSAGES: positiveInt(20),
 	SYSTEM_PROMPT: z

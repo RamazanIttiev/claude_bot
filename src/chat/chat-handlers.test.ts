@@ -2,7 +2,12 @@ import { Bot, type Context } from "grammy";
 import type { Update } from "grammy/types";
 import { describe, expect, it, vi } from "vitest";
 import type { BotInfo } from "../bot/create-bot.js";
-import { createChatHandlers, tooLongMessage } from "./chat-handlers.js";
+import {
+	createChatHandlers,
+	ERROR_MESSAGE,
+	LOADING_MESSAGE,
+	tooLongMessage,
+} from "./chat-handlers.js";
 import type { ChatService, ReplyResult } from "./chat-service.js";
 
 const botInfo: BotInfo = {
@@ -51,28 +56,58 @@ const usage = {
 	cacheReadInputTokens: 0,
 };
 
-const setup = (
-	result: ReplyResult = { kind: "reply", text: "hello", usage },
-) => {
+const LOADING_ID = 500;
+
+type Failing = ReadonlySet<string>;
+
+const setup = ({
+	result = { kind: "reply", text: "hello", usage },
+	failing = new Set<string>(),
+	replyError,
+}: {
+	readonly result?: ReplyResult;
+	readonly failing?: Failing;
+	readonly replyError?: Error;
+} = {}) => {
 	const chat: ChatService = {
-		reply: vi.fn(async () => result),
+		reply: vi.fn(async () => {
+			if (replyError) throw replyError;
+			return result;
+		}),
 		clear: vi.fn(async () => {}),
 	};
 	const sent: { method: string; payload: Record<string, unknown> }[] = [];
 	const bot = new Bot<Context>("123:abc", { botInfo });
 	bot.api.config.use(async (_prev, method, payload) => {
 		sent.push({ method, payload: { ...payload } });
+		if (failing.has(method))
+			return {
+				ok: false as const,
+				error_code: 400,
+				description: "Bad Request: message to edit not found",
+			};
+		const sends = sent.filter((call) => call.method === "sendMessage").length;
 		return {
 			ok: true as const,
-			result: true as never,
+			result: (method === "sendMessage"
+				? { message_id: LOADING_ID + sends - 1 }
+				: true) as never,
 		};
 	});
 	bot.use(createChatHandlers({ chat }));
 	return { bot, chat, sent };
 };
 
+const methods = (sent: readonly { method: string }[]): string[] =>
+	sent.map((call) => call.method);
+
 describe("chat handlers", () => {
-	it("answers a text message with Claude's reply", async () => {
+	it("has user-facing texts for loading and failure", () => {
+		expect(LOADING_MESSAGE).toBe("Thinking…");
+		expect(ERROR_MESSAGE).toBe("Something went wrong. Please try again.");
+	});
+
+	it("shows a loading message, then replaces it with Claude's reply", async () => {
 		const { bot, chat, sent } = setup();
 
 		await bot.handleUpdate(textUpdate("hi there", 7));
@@ -81,26 +116,138 @@ describe("chat handlers", () => {
 		expect(sent).toEqual([
 			{
 				method: "sendMessage",
-				payload: expect.objectContaining({ chat_id: 7, text: "hello" }),
+				payload: expect.objectContaining({
+					chat_id: 7,
+					text: LOADING_MESSAGE,
+				}),
+			},
+			{
+				method: "editMessageText",
+				payload: expect.objectContaining({
+					chat_id: 7,
+					message_id: LOADING_ID,
+					text: "hello",
+				}),
 			},
 		]);
 	});
 
-	it("tells the user when the message is too long", async () => {
-		const { bot, sent } = setup({ kind: "too_long", maxChars: 50 });
+	it("splits a long reply: first piece replaces the loading message, the rest follow in order", async () => {
+		const text = `${"a".repeat(4000)}\n\n${"b".repeat(4000)}\n\n${"c".repeat(100)}`;
+		const { bot, sent } = setup({ result: { kind: "reply", text, usage } });
+
+		await bot.handleUpdate(textUpdate("go"));
+
+		expect(methods(sent)).toEqual([
+			"sendMessage",
+			"editMessageText",
+			"sendMessage",
+			"sendMessage",
+		]);
+		expect(sent.slice(1).map((call) => call.payload.text)).toEqual([
+			"a".repeat(4000),
+			"b".repeat(4000),
+			"c".repeat(100),
+		]);
+	});
+
+	it("tells the user when the message is too long, in place of the loading message", async () => {
+		const { bot, sent } = setup({ result: { kind: "too_long", maxChars: 50 } });
 
 		await bot.handleUpdate(textUpdate("x"));
 
-		expect(sent[0]?.payload.text).toBe(tooLongMessage(50));
+		expect(methods(sent)).toEqual(["sendMessage", "editMessageText"]);
+		expect(sent[1]?.payload).toEqual(
+			expect.objectContaining({
+				message_id: LOADING_ID,
+				text: tooLongMessage(50),
+			}),
+		);
 		expect(tooLongMessage(50)).toContain("50");
 	});
 
-	it("tells the user when Claude declined", async () => {
-		const { bot, sent } = setup({ kind: "declined" });
+	it("treats a whitespace-only reply as declined instead of sending an empty message", async () => {
+		const { bot, sent } = setup({
+			result: { kind: "reply", text: " \n ", usage },
+		});
 
 		await bot.handleUpdate(textUpdate("x"));
 
-		expect(sent[0]?.payload.text).toBe("I can't help with that request.");
+		expect(methods(sent)).toEqual(["sendMessage", "editMessageText"]);
+		expect(sent[1]?.payload.text).toBe("I can't help with that request.");
+	});
+
+	it("tells the user when Claude declined, in place of the loading message", async () => {
+		const { bot, sent } = setup({ result: { kind: "declined" } });
+
+		await bot.handleUpdate(textUpdate("x"));
+
+		expect(methods(sent)).toEqual(["sendMessage", "editMessageText"]);
+		expect(sent[1]?.payload).toEqual(
+			expect.objectContaining({
+				message_id: LOADING_ID,
+				text: "I can't help with that request.",
+			}),
+		);
+	});
+
+	it("resolves the loading message with an error text when Claude fails, and still reports the error", async () => {
+		const failure = new Error("claude down");
+		const { bot, sent } = setup({ replyError: failure });
+
+		await expect(bot.handleUpdate(textUpdate("x"))).rejects.toMatchObject({
+			error: failure,
+		});
+
+		expect(methods(sent)).toEqual(["sendMessage", "editMessageText"]);
+		expect(sent[1]?.payload).toEqual(
+			expect.objectContaining({
+				message_id: LOADING_ID,
+				text: ERROR_MESSAGE,
+			}),
+		);
+	});
+
+	it("still reports the original Claude error when the error text cannot be shown", async () => {
+		const failure = new Error("claude down");
+		const { bot } = setup({
+			replyError: failure,
+			failing: new Set(["editMessageText"]),
+		});
+
+		await expect(bot.handleUpdate(textUpdate("x"))).rejects.toMatchObject({
+			error: failure,
+		});
+	});
+
+	it("deletes the loading message and sends the reply fresh when it cannot be edited", async () => {
+		const { bot, sent } = setup({ failing: new Set(["editMessageText"]) });
+
+		await bot.handleUpdate(textUpdate("x"));
+
+		expect(methods(sent)).toEqual([
+			"sendMessage",
+			"editMessageText",
+			"deleteMessage",
+			"sendMessage",
+		]);
+		expect(sent[2]?.payload).toEqual(
+			expect.objectContaining({ chat_id: 7, message_id: LOADING_ID }),
+		);
+		expect(sent[3]?.payload.text).toBe("hello");
+	});
+
+	it("still sends the reply when the loading message cannot be deleted either", async () => {
+		const { bot, sent } = setup({
+			failing: new Set(["editMessageText", "deleteMessage"]),
+		});
+
+		await bot.handleUpdate(textUpdate("x"));
+
+		expect(sent.at(-1)).toEqual({
+			method: "sendMessage",
+			payload: expect.objectContaining({ text: "hello" }),
+		});
 	});
 
 	it("clears the conversation on /clear and confirms", async () => {
