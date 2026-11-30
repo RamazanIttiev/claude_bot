@@ -10,6 +10,18 @@ const validEnv = {
 };
 
 describe("parseEnv", () => {
+	it("defaults the HTTP port to 3000", () => {
+		expect(parseEnv(validEnv).port).toBe(3000);
+	});
+
+	it("reads the HTTP port from PORT", () => {
+		expect(parseEnv({ ...validEnv, PORT: "8080" }).port).toBe(8080);
+	});
+
+	it.each(["abc", "-1", "65536", "80.5", "0x10"])("rejects PORT %s", (port) => {
+		expect(() => parseEnv({ ...validEnv, PORT: port })).toThrowError(/PORT/);
+	});
+
 	it("returns typed config from a valid environment", () => {
 		const config = parseEnv(validEnv);
 
