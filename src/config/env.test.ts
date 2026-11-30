@@ -149,6 +149,8 @@ describe("parseEnv", () => {
 	])("rejects a negative or fractional %s", (name) => {
 		expect(() => parseEnv({ ...validEnv, [name]: "-1" })).toThrowError(name);
 		expect(() => parseEnv({ ...validEnv, [name]: "1.5" })).toThrowError(name);
+		expect(() => parseEnv({ ...validEnv, [name]: "1e3" })).toThrowError(name);
+		expect(() => parseEnv({ ...validEnv, [name]: "0x10" })).toThrowError(name);
 	});
 
 	it("defaults the rate limit to 10 messages per 60 seconds", () => {
