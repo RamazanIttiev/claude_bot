@@ -6,6 +6,7 @@ import {
 	createChatHandlers,
 	ERROR_MESSAGE,
 	LOADING_MESSAGE,
+	limitReachedMessage,
 	tooLongMessage,
 } from "../../src/chat/chat-handlers.js";
 import type { ChatService, ReplyResult } from "../../src/chat/chat-service.js";
@@ -164,6 +165,22 @@ describe("chat handlers", () => {
 			}),
 		);
 		expect(tooLongMessage(50)).toContain("50");
+	});
+
+	it("tells the user when the weekly limit is used up and when it resets", async () => {
+		const resetsAt = new Date("2026-12-07T00:00:00Z");
+		const { bot, sent } = setup({
+			result: { kind: "limit_reached", used: 50, limit: 50, resetsAt },
+		});
+
+		await bot.handleUpdate(textUpdate("x"));
+
+		expect(sent[1]?.payload.text).toBe(
+			"You have used all 50 requests for this week. The limit resets on 2026-12-07 at 00:00 UTC.",
+		);
+		expect(limitReachedMessage({ limit: 50, resetsAt })).toBe(
+			sent[1]?.payload.text,
+		);
 	});
 
 	it("treats a whitespace-only reply as declined instead of sending an empty message", async () => {

@@ -30,7 +30,10 @@ import { BILLING, type Billing, createBilling } from "../credits/billing.js";
 import { type CreditLedger, createPostgresLedger } from "../credits/ledger.js";
 import { DATA_SOURCE, REDIS_CLIENT } from "../infra/infra.module.js";
 import { createPaymentHandlers } from "../payments/payment-handlers.js";
-import { BALANCE_CHECK, type BalanceCheck } from "./access.js";
+import {
+	createRequestQuota,
+	type RequestQuota,
+} from "../quota/request-quota.js";
 import { createBot } from "./create-bot.js";
 import { describeError } from "./describe-error.js";
 import type { RateLimiter } from "./rate-limit.js";
@@ -45,6 +48,7 @@ const PAYMENT_HANDLERS = Symbol("PAYMENT_HANDLERS");
 
 const RATE_LIMIT_KEY_PREFIX = "ratelimit:";
 export const CREDIT_LEDGER = Symbol("CREDIT_LEDGER");
+const REQUEST_QUOTA = Symbol("REQUEST_QUOTA");
 const CLAUDE_REQUEST = { timeoutMs: 60_000, maxRetries: 2 };
 
 class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
@@ -85,7 +89,15 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 					ownerIds: config.ownerTelegramIds,
 				}),
 		},
-		{ provide: BALANCE_CHECK, useExisting: BILLING },
+		{
+			provide: REQUEST_QUOTA,
+			inject: [APP_CONFIG, DATA_SOURCE],
+			useFactory: (config: AppConfig, dataSource: DataSource): RequestQuota =>
+				createRequestQuota({
+					database: dataSource,
+					weeklyLimit: config.freeWeeklyRequests,
+				}),
+		},
 		{
 			provide: RATE_LIMITER,
 			inject: [APP_CONFIG, REDIS_CLIENT],
@@ -112,17 +124,27 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 		},
 		{
 			provide: CHAT_SERVICE,
-			inject: [APP_CONFIG, CLAUDE_CLIENT, BILLING, HISTORY_STORE],
+			inject: [
+				APP_CONFIG,
+				CLAUDE_CLIENT,
+				BILLING,
+				HISTORY_STORE,
+				REQUEST_QUOTA,
+			],
 			useFactory: (
 				config: AppConfig,
 				claude: ClaudeClient,
 				billing: Billing,
 				history: HistoryStore,
+				quota: RequestQuota,
 			): ChatService =>
 				createChatService({
 					claude,
 					billing,
 					history,
+					quota,
+					ownerIds: config.ownerTelegramIds,
+					clock: () => new Date(),
 					systemPrompt: config.systemPrompt,
 					maxInputChars: config.maxInputChars,
 					historyMaxMessages: config.historyMaxMessages,
@@ -142,25 +164,16 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 		},
 		{
 			provide: BOT,
-			inject: [
-				APP_CONFIG,
-				BALANCE_CHECK,
-				RATE_LIMITER,
-				CHAT_SERVICE,
-				PAYMENT_HANDLERS,
-			],
+			inject: [APP_CONFIG, RATE_LIMITER, CHAT_SERVICE, PAYMENT_HANDLERS],
 			useFactory: (
 				config: AppConfig,
-				balances: BalanceCheck,
 				rateLimiter: RateLimiter,
 				chat: ChatService,
 				payments: ReturnType<typeof createPaymentHandlers>,
 			): Bot =>
 				createBot({
 					token: config.telegramBotToken,
-					ownerIds: config.ownerTelegramIds,
 					environment: config.telegramEnvironment,
-					balances,
 					rateLimiter,
 					logger: new Logger("Bot"),
 					payments,

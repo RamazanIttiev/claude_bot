@@ -2,17 +2,11 @@ import { createServer, type Server } from "node:http";
 import { Composer, type Context } from "grammy";
 import type { Update } from "grammy/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BalanceCheck } from "../../src/bot/access.js";
-import {
-	type BotInfo,
-	createBot,
-	NO_CREDITS_MESSAGE,
-} from "../../src/bot/create-bot.js";
+import { type BotInfo, createBot } from "../../src/bot/create-bot.js";
 import type { RateLimiter } from "../../src/bot/rate-limit.js";
 
 const OWNER = 1;
-const PAYING = 2;
-const BROKE = 3;
+const USER = 2;
 
 const botInfo: BotInfo = {
 	id: 99,
@@ -102,13 +96,11 @@ const servers: Server[] = [];
 
 const setup = async ({
 	allowRate = true,
-	paying = [PAYING],
 	handlers = [],
 	payments,
 	environment,
 }: {
 	allowRate?: boolean;
-	paying?: readonly number[];
 	handlers?: readonly Composer<Context>[];
 	payments?: { updates: Composer<Context>; commands: Composer<Context> };
 	environment?: "prod" | "test";
@@ -123,15 +115,10 @@ const setup = async ({
 			return allowRate;
 		},
 	};
-	const balances: BalanceCheck = {
-		hasPositiveBalance: async (userId) => paying.includes(userId),
-	};
 	const logger = { error: vi.fn() };
 	const bot = createBot({
 		token: "123:abc",
 		botInfo,
-		ownerIds: [OWNER],
-		balances,
 		rateLimiter,
 		logger,
 		handlers,
@@ -151,20 +138,10 @@ afterEach(async () => {
 });
 
 describe("bot access control", () => {
-	it("greets an owner without checking the balance", async () => {
-		const { bot, sent } = await setup({ paying: [] });
-
-		await bot.handleUpdate(startUpdate(OWNER));
-
-		expect(sent).toHaveLength(1);
-		expect(sent[0]?.method).toBe("sendMessage");
-		expect(sent[0]?.payload.chat_id).toBe(OWNER);
-	});
-
-	it("greets a user with a positive balance", async () => {
+	it("greets a user with the command list", async () => {
 		const { bot, sent } = await setup();
 
-		await bot.handleUpdate(startUpdate(PAYING));
+		await bot.handleUpdate(startUpdate(USER));
 
 		expect(sent).toHaveLength(1);
 		expect(sent[0]?.payload.text).toBe(
@@ -181,18 +158,8 @@ describe("bot access control", () => {
 		);
 	});
 
-	it("tells a user without credits that they need credits", async () => {
-		const { bot, sent } = await setup();
-
-		await bot.handleUpdate(startUpdate(BROKE));
-
-		expect(sent).toHaveLength(1);
-		expect(sent[0]?.payload.text).toContain("credits");
-		expect(sent[0]?.payload.text).not.toContain("Hello");
-	});
-
-	it("ignores updates that have no sender", async () => {
-		const { bot, sent } = await setup();
+	it("ignores updates that have no sender without consulting the rate limiter", async () => {
+		const { bot, sent, rateKeys } = await setup();
 
 		await bot.handleUpdate({
 			update_id: 5,
@@ -205,6 +172,7 @@ describe("bot access control", () => {
 		});
 
 		expect(sent).toHaveLength(0);
+		expect(rateKeys).toEqual([]);
 	});
 });
 
@@ -212,9 +180,9 @@ describe("bot rate limiting", () => {
 	it("keys the limit by user id", async () => {
 		const { bot, rateKeys } = await setup();
 
-		await bot.handleUpdate(startUpdate(PAYING));
+		await bot.handleUpdate(startUpdate(USER));
 
-		expect(rateKeys).toEqual([String(PAYING)]);
+		expect(rateKeys).toEqual([String(USER)]);
 	});
 
 	it("silently drops updates from a rate-limited user, owners included", async () => {
@@ -297,11 +265,11 @@ const successfulPayment = (userId: number): Update => ({
 });
 
 describe("bot payments", () => {
-	it("lets a user without credits run /buy", async () => {
+	it("lets any user run /buy", async () => {
 		const { bot, sent } = await setup({ payments: paymentComposers() });
 
 		await bot.handleUpdate(
-			commandUpdate({ userId: BROKE, updateId: 1, command: "buy" }),
+			commandUpdate({ userId: USER, updateId: 1, command: "buy" }),
 		);
 
 		expect(sent.map((call) => call.payload.text)).toEqual(["invoice"]);
@@ -314,43 +282,34 @@ describe("bot payments", () => {
 		});
 
 		await bot.handleUpdate(
-			commandUpdate({ userId: BROKE, updateId: 1, command: "buy" }),
+			commandUpdate({ userId: USER, updateId: 1, command: "buy" }),
 		);
 
 		expect(sent).toHaveLength(0);
 	});
 
-	it("answers a pre-checkout query without a balance and past the rate limit", async () => {
+	it("answers a pre-checkout query past the rate limit", async () => {
 		const { bot, sent, rateKeys } = await setup({
 			allowRate: false,
 			payments: paymentComposers(),
 		});
 
-		await bot.handleUpdate(preCheckout(BROKE));
+		await bot.handleUpdate(preCheckout(USER));
 
 		expect(sent.map((call) => call.method)).toEqual(["answerPreCheckoutQuery"]);
 		expect(rateKeys).toEqual([]);
 	});
 
-	it("handles a successful payment without a balance and past the rate limit", async () => {
+	it("handles a successful payment past the rate limit", async () => {
 		const { bot, sent, rateKeys } = await setup({
 			allowRate: false,
 			payments: paymentComposers(),
 		});
 
-		await bot.handleUpdate(successfulPayment(BROKE));
+		await bot.handleUpdate(successfulPayment(USER));
 
 		expect(sent.map((call) => call.payload.text)).toEqual(["credited"]);
 		expect(rateKeys).toEqual([]);
-	});
-
-	it("points users without credits to /buy", async () => {
-		const { bot, sent } = await setup();
-
-		await bot.handleUpdate(startUpdate(BROKE));
-
-		expect(sent[0]?.payload.text).toBe(NO_CREDITS_MESSAGE);
-		expect(NO_CREDITS_MESSAGE).toContain("/buy");
 	});
 });
 
@@ -358,7 +317,7 @@ describe("bot environment", () => {
 	it("calls the production API by default", async () => {
 		const { bot, urls } = await setup();
 
-		await bot.handleUpdate(startUpdate(PAYING));
+		await bot.handleUpdate(startUpdate(USER));
 
 		expect(urls).toEqual(["/bot123:abc/sendMessage"]);
 	});
@@ -366,7 +325,7 @@ describe("bot environment", () => {
 	it("calls the Telegram test environment when asked to", async () => {
 		const { bot, urls } = await setup({ environment: "test" });
 
-		await bot.handleUpdate(startUpdate(PAYING));
+		await bot.handleUpdate(startUpdate(USER));
 
 		expect(urls).toEqual(["/bot123:abc/test/sendMessage"]);
 	});

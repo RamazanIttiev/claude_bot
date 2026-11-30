@@ -1,9 +1,11 @@
+import { isOwner } from "../bot/access.js";
 import type {
 	ChatMessage,
 	ClaudeClient,
 	Usage,
 } from "../claude/claude-client.js";
 import type { Billing } from "../credits/billing.js";
+import type { RequestQuota } from "../quota/request-quota.js";
 import type { HistoryStore } from "./history.js";
 
 export const CHAT_SERVICE = Symbol("CHAT_SERVICE");
@@ -11,6 +13,12 @@ export const CHAT_SERVICE = Symbol("CHAT_SERVICE");
 export type ReplyResult =
 	| { readonly kind: "reply"; readonly text: string; readonly usage: Usage }
 	| { readonly kind: "too_long"; readonly maxChars: number }
+	| {
+			readonly kind: "limit_reached";
+			readonly used: number;
+			readonly limit: number;
+			readonly resetsAt: Date;
+	  }
 	| { readonly kind: "declined" };
 
 export type ChatService = {
@@ -31,6 +39,9 @@ export const createChatService = ({
 	claude,
 	billing,
 	history,
+	quota,
+	ownerIds,
+	clock,
 	systemPrompt,
 	maxInputChars,
 	historyMaxMessages,
@@ -38,6 +49,9 @@ export const createChatService = ({
 	readonly claude: ClaudeClient;
 	readonly billing: Pick<Billing, "record">;
 	readonly history: HistoryStore;
+	readonly quota: RequestQuota;
+	readonly ownerIds: readonly number[];
+	readonly clock: () => Date;
 	readonly systemPrompt: string;
 	readonly maxInputChars: number;
 	readonly historyMaxMessages: number;
@@ -45,6 +59,13 @@ export const createChatService = ({
 	reply: async ({ userId, text }) => {
 		if (text.length > maxInputChars)
 			return { kind: "too_long", maxChars: maxInputChars };
+		if (!isOwner({ ownerIds, userId })) {
+			const { allowed, ...window } = await quota.tryConsume({
+				userId,
+				now: clock(),
+			});
+			if (!allowed) return { kind: "limit_reached", ...window };
+		}
 		const question: ChatMessage = { role: "user", content: text };
 		const stored = await history.load(userId);
 		const completion = await claude.complete({

@@ -5,7 +5,6 @@ import type { Update } from "grammy/types";
 import type { DataSource } from "typeorm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BOT, BotModule } from "../../src/bot/bot.module.js";
-import { NO_CREDITS_MESSAGE } from "../../src/bot/create-bot.js";
 import {
 	CLAUDE_CLIENT,
 	type ClaudeClient,
@@ -18,12 +17,7 @@ import {
 	REDIS_CLIENT,
 } from "../../src/infra/infra.module.js";
 import { ALREADY_CREDITED_MESSAGE } from "../../src/payments/payment-handlers.js";
-import {
-	balances,
-	clearTables,
-	seedBalance,
-	usageRows,
-} from "../support/db.js";
+import { balances, clearTables, usageRows } from "../support/db.js";
 
 const config: AppConfig = {
 	port: 0,
@@ -48,6 +42,7 @@ const config: AppConfig = {
 	packs: [{ stars: 100, credits: 1_000_000n }],
 	paySupportText: "support",
 	termsText: "terms",
+	freeWeeklyRequests: 2,
 	rateLimit: { limit: 10, windowMs: 60_000 },
 };
 
@@ -188,26 +183,41 @@ describe("BotModule", () => {
 			await moduleRef.close();
 		});
 
-		it("answers a user with credits and deducts the priced usage", async () => {
+		it("answers a free user within the weekly limit and logs the usage without charging", async () => {
 			const { moduleRef, dataSource, say, lastText } = await open();
-			await seedBalance(dataSource, 2, 50000);
 
 			await say(2, "hello");
 
 			expect(lastText()).toBe("from claude");
-			expect(await balances(dataSource)).toEqual([
-				{ userId: 2, credits: 39500n },
-			]);
+			expect(
+				(await usageRows(dataSource)).map(({ user_id, charged_credits }) => ({
+					user_id,
+					charged_credits,
+				})),
+			).toEqual([{ user_id: "2", charged_credits: "0" }]);
 			await moduleRef.close();
 		});
 
-		it("refuses a user without credits before calling Claude", async () => {
+		it("refuses a free user past the weekly limit before calling Claude and says when it resets", async () => {
 			const { moduleRef, complete, say, lastText } = await open();
+			await say(3, "one");
+			await say(3, "two");
 
-			await say(3, "hello");
+			await say(3, "three");
 
-			expect(lastText()).toBe(NO_CREDITS_MESSAGE);
-			expect(complete).not.toHaveBeenCalled();
+			expect(complete).toHaveBeenCalledTimes(2);
+			expect(lastText()).toContain("You have used all 2 requests");
+			await moduleRef.close();
+		});
+
+		it("never limits an owner", async () => {
+			const { moduleRef, complete, say } = await open();
+			await say(1, "one");
+			await say(1, "two");
+
+			await say(1, "three");
+
+			expect(complete).toHaveBeenCalledTimes(3);
 			await moduleRef.close();
 		});
 

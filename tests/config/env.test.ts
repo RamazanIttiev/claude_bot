@@ -29,6 +29,22 @@ describe("parseEnv", () => {
 		expect(config.databaseUrl).toBe(validEnv.DATABASE_URL);
 	});
 
+	it("defaults the free weekly request limit to 50", () => {
+		expect(parseEnv(validEnv).freeWeeklyRequests).toBe(50);
+	});
+
+	it("reads the free weekly request limit from FREE_WEEKLY_REQUESTS", () => {
+		expect(
+			parseEnv({ ...validEnv, FREE_WEEKLY_REQUESTS: "20" }).freeWeeklyRequests,
+		).toBe(20);
+	});
+
+	it.each(["0", "-1", "abc"])("rejects FREE_WEEKLY_REQUESTS %s", (value) => {
+		expect(() =>
+			parseEnv({ ...validEnv, FREE_WEEKLY_REQUESTS: value }),
+		).toThrowError(/FREE_WEEKLY_REQUESTS/);
+	});
+
 	it("fails fast and names every missing required variable", () => {
 		expect(() => parseEnv({})).toThrowError(
 			/TELEGRAM_BOT_TOKEN[\s\S]*DATABASE_URL[\s\S]*REDIS_URL[\s\S]*OWNER_TELEGRAM_IDS/,

@@ -7,6 +7,19 @@ import type {
 	CompletionRequest,
 } from "../../src/claude/claude-client.js";
 import type { Billing } from "../../src/credits/billing.js";
+import type {
+	QuotaResult,
+	RequestQuota,
+} from "../../src/quota/request-quota.js";
+
+const NOW = new Date("2026-12-02T10:00:00Z");
+const RESETS_AT = new Date("2026-12-07T00:00:00Z");
+const allowed: QuotaResult = {
+	allowed: true,
+	used: 1,
+	limit: 50,
+	resetsAt: RESETS_AT,
+};
 
 const completion = (overrides: Partial<Completion> = {}): Completion => ({
 	text: "answer",
@@ -25,21 +38,29 @@ const setup = ({
 	historyMaxMessages = 4,
 	reply = completion(),
 	recordFails = false,
+	quotaResult = allowed,
+	ownerIds = [],
 }: {
 	maxInputChars?: number;
 	historyMaxMessages?: number;
 	reply?: Completion;
 	recordFails?: boolean;
+	quotaResult?: QuotaResult;
+	ownerIds?: readonly number[];
 } = {}) => {
 	const complete = vi.fn<ClaudeClient["complete"]>(async () => reply);
 	const history = createInMemoryHistory();
 	const record = vi.fn<Billing["record"]>(async () => {
 		if (recordFails) throw new Error("ledger down");
 	});
+	const tryConsume = vi.fn<RequestQuota["tryConsume"]>(async () => quotaResult);
 	const chat = createChatService({
 		claude: { complete },
 		billing: { record },
 		history,
+		quota: { tryConsume },
+		ownerIds,
+		clock: () => NOW,
 		systemPrompt: "SYS",
 		maxInputChars,
 		historyMaxMessages,
@@ -49,7 +70,7 @@ const setup = ({
 		if (!call) throw new Error("claude was not called");
 		return call[0];
 	};
-	return { chat, history, complete, record, lastRequest };
+	return { chat, history, complete, record, tryConsume, lastRequest };
 };
 
 describe("chat service", () => {
@@ -109,6 +130,65 @@ describe("chat service", () => {
 		expect(result).toEqual({ kind: "too_long", maxChars: 5 });
 		expect(complete).not.toHaveBeenCalled();
 		expect(await history.load(1)).toEqual([]);
+	});
+
+	it("counts one request for the user at the current time before asking Claude", async () => {
+		const { chat, tryConsume } = setup();
+
+		await chat.reply({ userId: 5, text: "hi" });
+
+		expect(tryConsume).toHaveBeenCalledExactlyOnceWith({
+			userId: 5,
+			now: NOW,
+		});
+	});
+
+	it("stops a user who is over the weekly limit without calling Claude, billing or storing the message", async () => {
+		const refused: QuotaResult = {
+			allowed: false,
+			used: 50,
+			limit: 50,
+			resetsAt: RESETS_AT,
+		};
+		const { chat, complete, record, history } = setup({ quotaResult: refused });
+
+		const result = await chat.reply({ userId: 1, text: "hi" });
+
+		expect(result).toEqual({
+			kind: "limit_reached",
+			used: 50,
+			limit: 50,
+			resetsAt: RESETS_AT,
+		});
+		expect(complete).not.toHaveBeenCalled();
+		expect(record).not.toHaveBeenCalled();
+		expect(await history.load(1)).toEqual([]);
+	});
+
+	it("does not count a message that is too long", async () => {
+		const { chat, tryConsume } = setup({ maxInputChars: 5 });
+
+		await chat.reply({ userId: 1, text: "123456" });
+
+		expect(tryConsume).not.toHaveBeenCalled();
+	});
+
+	it("lets an owner chat without counting requests", async () => {
+		const refused: QuotaResult = {
+			allowed: false,
+			used: 50,
+			limit: 50,
+			resetsAt: RESETS_AT,
+		};
+		const { chat, tryConsume } = setup({
+			quotaResult: refused,
+			ownerIds: [9],
+		});
+
+		const result = await chat.reply({ userId: 9, text: "hi" });
+
+		expect(result.kind).toBe("reply");
+		expect(tryConsume).not.toHaveBeenCalled();
 	});
 
 	it("sends only the most recent messages, starting with a user message", async () => {
