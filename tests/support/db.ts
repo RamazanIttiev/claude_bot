@@ -2,10 +2,12 @@ import type { DataSource } from "typeorm";
 import {
 	BalanceEntity,
 	PaymentEntity,
+	RequestUsageEntity,
 	UsageLogEntity,
 } from "../../src/database/entities/index.js";
 
 export const clearTables = async (dataSource: DataSource): Promise<void> => {
+	await dataSource.getRepository(RequestUsageEntity).clear();
 	await dataSource.getRepository(UsageLogEntity).clear();
 	await dataSource.getRepository(PaymentEntity).clear();
 	await dataSource.getRepository(BalanceEntity).clear();
