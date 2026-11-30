@@ -126,3 +126,14 @@ Touches money (balance deduction): label `needs-human-review`. Builds on slice 1
 - **Claude client.** `complete` takes the tier and `createClaudeClient` maps it to `FREE_MODEL` / `PAID_MODEL`.
 - **Usage log.** Migration `1796000000003` adds `usage_log.tier` (`free` | `paid` | `owner`, default `paid`, check constraint); `down` drops the check and the column (covered by the revert test). Every request logs model, tokens, real cost (`cost_credits`), credits taken (`charged_credits`) and tier. Existing rows get `paid`.
 - **Not done (later slices):** invoices in the top-up message and `STARS_PACKS` as Star amounts (slice 3), balance display and `/balance` (slice 4). `/usage` still shows the weekly free counter only.
+
+## Pay per usage, slice 3: top-up invoices and Star-based packs
+
+Touches payments: label `needs-human-review`. Builds on slices 1 and 2.
+
+- **Docs:** same Telegram pages as Stage 5 (`sendInvoice`: XTR, empty `provider_token`, exactly one price, title 1-32, description 1-255, payload 1-128 bytes; `pre_checkout_query`; `successful_payment`), read 2026-11-30 and unchanged for this slice.
+- **Packs are Star amounts.** `STARS_PACKS` is now `230,770,1900` (integers, unique, at most 2,147,483,647). The old `stars:credits` pairs are rejected at start. Credits are derived, never typed: `creditsPerStar = floor(STAR_VALUE_MICRO_USD * 100 / (100 + MARGIN_PERCENT))` (bigint arithmetic), pack credits `= stars * creditsPerStar`. Defaults (13,000 micro-USD per Star, margin 200%): 4,333 credits per Star, so 230 Stars add 996,590 credits (about $1 of usage), 770 add 3,336,410, 1,900 add 8,232,700. A margin that leaves less than one credit per Star fails the start-up validation. `STAR_VALUE_MICRO_USD` is capped at 1,000,000,000 so credits stay inside `bigint`.
+- **Payload and grant unchanged.** Invoice payload `pack:<stars>`; pre-checkout and the grant still match currency XTR, payload and `total_amount` against the configured pack, and credits come from the configured pack, never from the update. The idempotent grant on the charge id is untouched.
+- **Top-up message.** When a request is refused (`top_up_needed`: free allowance used and balance 0) the bot edits the loading message to the top-up text, then sends one invoice per pack (`sendInvoices`, the same function `/buy` uses). In a group chat it sends the "top up in a private chat" message instead of invoices. A refused request is not counted and calls no Claude.
+- **Stars in the UI.** The payment confirmation now reads `Thank you! Added 230 Stars. Your balance: 230.00 Stars.` using `formatStars` (`credits * 100 / creditsPerStar`, bigint, rounded down to hundredths so the user is never shown more than they have). Invoice title and price label are `<n> Stars`.
+- **Not done:** `/balance`, the new `/usage` text and the default `/terms` text (slice 4). `TERMS_TEXT` still says credits.

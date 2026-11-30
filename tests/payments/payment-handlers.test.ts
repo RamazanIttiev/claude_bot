@@ -35,9 +35,10 @@ const botInfo: BotInfo = {
 	allows_users_to_create_topics: false,
 };
 
+const CREDITS_PER_STAR = 10_000;
 const PACKS = [
 	{ stars: 100, credits: 1_000_000n },
-	{ stars: 500, credits: 6_000_000n },
+	{ stars: 500, credits: 5_000_000n },
 ] as const;
 
 const commandUpdate = (
@@ -131,6 +132,7 @@ const setup = ({
 	});
 	const handlers = createPaymentHandlers({
 		packs: PACKS,
+		creditsPerStar: CREDITS_PER_STAR,
 		ledger,
 		logger,
 		paySupportText: "support text",
@@ -153,16 +155,17 @@ describe("/buy", () => {
 		]);
 		expect(sent[0]?.payload).toEqual({
 			chat_id: 7,
-			title: "1000000 credits",
-			description: "Top up 1000000 credits for 100 Telegram Stars.",
+			title: "100 Stars",
+			description:
+				"Top up 100 Stars of balance. Each answer spends its real cost from it.",
 			payload: "pack:100",
 			provider_token: "",
 			currency: "XTR",
-			prices: [{ label: "1000000 credits", amount: 100 }],
+			prices: [{ label: "100 Stars", amount: 100 }],
 		});
 		expect(sent[1]?.payload).toMatchObject({
 			payload: "pack:500",
-			prices: [{ label: "6000000 credits", amount: 500 }],
+			prices: [{ label: "500 Stars", amount: 500 }],
 		});
 	});
 
@@ -236,6 +239,38 @@ describe("pre-checkout", () => {
 	});
 });
 
+describe("payment messages", () => {
+	it("keeps the repeat-payment text stable", () => {
+		expect(ALREADY_CREDITED_MESSAGE).toBe(
+			"This payment was already credited. Thank you!",
+		);
+	});
+
+	it("tells users to top up in a private chat", () => {
+		expect(PRIVATE_ONLY_MESSAGE).toBe(
+			"Please top up in a private chat with me.",
+		);
+	});
+
+	it("keeps the crediting-failed text stable and pointing to /paysupport", () => {
+		expect(CREDITING_FAILED_MESSAGE).toBe(
+			"Your payment was received but crediting failed. Please contact support with /paysupport.",
+		);
+	});
+});
+
+describe("credited message", () => {
+	it("tells the user the Stars they added and their balance in Stars", () => {
+		expect(
+			creditedMessage({
+				stars: 230,
+				balance: 996_590n + 2_167n,
+				creditsPerStar: 4_333,
+			}),
+		).toBe("Thank you! Added 230 Stars. Your balance: 230.50 Stars.");
+	});
+});
+
 describe("successful payment", () => {
 	it("credits the pack once Telegram reports the payment", async () => {
 		const { bot, sent, ledger } = setup();
@@ -254,7 +289,11 @@ describe("successful payment", () => {
 				method: "sendMessage",
 				payload: expect.objectContaining({
 					chat_id: 7,
-					text: creditedMessage({ credits: 1_000_000n, balance: 1_000_000n }),
+					text: creditedMessage({
+						stars: 100,
+						balance: 1_000_000n,
+						creditsPerStar: CREDITS_PER_STAR,
+					}),
 				}),
 			},
 		]);
@@ -271,7 +310,7 @@ describe("successful payment", () => {
 		);
 
 		expect(ledger.grantPayment).toHaveBeenCalledWith(
-			expect.objectContaining({ stars: 500, credits: 6_000_000n }),
+			expect.objectContaining({ stars: 500, credits: 5_000_000n }),
 		);
 	});
 

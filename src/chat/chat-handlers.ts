@@ -16,7 +16,7 @@ export const topUpNeededMessage = ({
 	readonly limit: number;
 	readonly resetsAt: Date;
 }): string =>
-	`You have used all ${limit} free requests for this week and your balance is empty. Send /buy to top up. Free requests renew on ${resetsAt.toISOString().slice(0, 10)} at 00:00 UTC.`;
+	`You have used all ${limit} free requests for this week and your balance is empty. Choose a top-up below to continue. Free requests renew on ${resetsAt.toISOString().slice(0, 10)} at 00:00 UTC.`;
 
 export const UNLIMITED_MESSAGE = "You have unlimited requests.";
 
@@ -40,8 +40,10 @@ const textOf = (result: ReplyResult): string => {
 
 export const createChatHandlers = ({
 	chat,
+	topUp,
 }: {
 	readonly chat: ChatService;
+	readonly topUp: (ctx: Context) => Promise<void>;
 }): Composer<Context> => {
 	const composer = new Composer<Context>();
 
@@ -81,6 +83,7 @@ export const createChatHandlers = ({
 			await ctx.reply(first);
 		});
 		for (const piece of rest) await ctx.reply(piece);
+		if (result.kind === "top_up_needed") await topUp(ctx);
 	});
 
 	return composer;

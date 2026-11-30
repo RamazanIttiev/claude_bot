@@ -164,6 +164,7 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 			useFactory: (config: AppConfig, ledger: CreditLedger) =>
 				createPaymentHandlers({
 					packs: config.packs,
+					creditsPerStar: config.creditsPerStar,
 					ledger,
 					logger: new Logger("Payments"),
 					paySupportText: config.paySupportText,
@@ -185,7 +186,9 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 					rateLimiter,
 					logger: new Logger("Bot"),
 					payments,
-					handlers: [createChatHandlers({ chat })],
+					handlers: [
+						createChatHandlers({ chat, topUp: payments.sendInvoices }),
+					],
 				}),
 		},
 		BotLifecycle,
