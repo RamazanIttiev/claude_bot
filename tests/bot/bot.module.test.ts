@@ -45,7 +45,7 @@ const config: AppConfig = {
 		cacheWritePerMillion: 0,
 		cacheReadPerMillion: 0,
 	},
-	marginPercent: 50,
+	marginPercent: 200,
 	telegramEnvironment: "prod",
 	packs: [{ stars: 100, credits: 1_000_000n }],
 	paySupportText: "support",
@@ -184,7 +184,7 @@ describe("BotModule", () => {
 				{
 					user_id: "1",
 					model: "claude-sonnet-5-5",
-					cost_credits: "10500",
+					cost_credits: "7000",
 					charged_credits: "0",
 				},
 			]);

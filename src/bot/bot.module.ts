@@ -87,7 +87,6 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 						paid: { model: config.paidModel, rates: config.paidRates },
 						free: { model: config.freeModel, rates: config.freeRates },
 					},
-					marginPercent: config.marginPercent,
 					ownerIds: config.ownerTelegramIds,
 				}),
 		},

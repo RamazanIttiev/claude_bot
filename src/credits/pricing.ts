@@ -12,11 +12,9 @@ const TOKENS_PER_UNIT = 1_000_000n;
 export const priceUsage = ({
 	usage,
 	rates,
-	marginPercent,
 }: {
 	readonly usage: Usage;
 	readonly rates: Rates;
-	readonly marginPercent: number;
 }): bigint => {
 	const upstream =
 		BigInt(usage.inputTokens) * BigInt(rates.inputPerMillion) +
@@ -24,7 +22,5 @@ export const priceUsage = ({
 		BigInt(usage.cacheCreationInputTokens) *
 			BigInt(rates.cacheWritePerMillion) +
 		BigInt(usage.cacheReadInputTokens) * BigInt(rates.cacheReadPerMillion);
-	const divisor = 100n * TOKENS_PER_UNIT;
-	const withMargin = upstream * (100n + BigInt(marginPercent));
-	return (withMargin + divisor - 1n) / divisor;
+	return (upstream + TOKENS_PER_UNIT - 1n) / TOKENS_PER_UNIT;
 };

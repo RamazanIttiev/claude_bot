@@ -176,7 +176,7 @@ describe("parseEnv", () => {
 		);
 	});
 
-	it("defaults to the Sonnet 5.5 and Haiku 5.5 list prices with a 50 percent margin", () => {
+	it("defaults to the Sonnet 5.5 and Haiku 5.5 list prices with a 200 percent top-up margin", () => {
 		const config = parseEnv(validEnv);
 
 		expect(config.paidRates).toEqual({
@@ -191,7 +191,7 @@ describe("parseEnv", () => {
 			cacheWritePerMillion: 125_000,
 			cacheReadPerMillion: 10_000,
 		});
-		expect(config.marginPercent).toBe(50);
+		expect(config.marginPercent).toBe(200);
 	});
 
 	it("reads both models' rates and the margin from the environment, allowing zero", () => {
