@@ -17,7 +17,7 @@ export const createBilling = ({
 	marginPercent,
 	ownerIds,
 }: {
-	readonly ledger: CreditLedger;
+	readonly ledger: Pick<CreditLedger, "balanceOf" | "recordUsage">;
 	readonly model: string;
 	readonly rates: Rates;
 	readonly marginPercent: number;

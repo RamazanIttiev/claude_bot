@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { splitMessage, TELEGRAM_TEXT_LIMIT } from "./split-message.js";
+import {
+	splitMessage,
+	TELEGRAM_TEXT_LIMIT,
+} from "../../src/chat/split-message.js";
 
 describe("splitMessage", () => {
 	it("uses Telegram's 4096 character limit by default", () => {

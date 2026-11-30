@@ -16,5 +16,5 @@
 		"outDir": "dist",
 		"rootDir": "."
 	},
-	"include": ["src", "test", "*.mjs"]
+	"include": ["src", "tests", "*.mjs"]
 }

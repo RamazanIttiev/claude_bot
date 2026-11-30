@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Usage } from "../claude/claude-client.js";
-import { createBilling } from "./billing.js";
-import type { CreditLedger } from "./ledger.js";
+import type { Usage } from "../../src/claude/claude-client.js";
+import { createBilling } from "../../src/credits/billing.js";
+import type { CreditLedger } from "../../src/credits/ledger.js";
 
 const usage: Usage = {
 	inputTokens: 1_000,
@@ -14,7 +14,7 @@ const setup = ({ balance = 0n }: { balance?: bigint } = {}) => {
 	const recordUsage = vi.fn<CreditLedger["recordUsage"]>(async () => ({
 		charged: 0n,
 	}));
-	const ledger: CreditLedger = {
+	const ledger: Pick<CreditLedger, "balanceOf" | "recordUsage"> = {
 		balanceOf: async () => balance,
 		recordUsage,
 	};

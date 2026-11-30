@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createInMemoryRateLimiter } from "./rate-limit.js";
+import { createInMemoryRateLimiter } from "../../src/bot/rate-limit.js";
 
 const createClock = (start = 0) => {
 	let now = start;

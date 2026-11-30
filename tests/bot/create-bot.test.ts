@@ -2,9 +2,13 @@ import { createServer, type Server } from "node:http";
 import { Composer, type Context } from "grammy";
 import type { Update } from "grammy/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BalanceCheck } from "./access.js";
-import { type BotInfo, createBot } from "./create-bot.js";
-import type { RateLimiter } from "./rate-limit.js";
+import type { BalanceCheck } from "../../src/bot/access.js";
+import {
+	type BotInfo,
+	createBot,
+	NO_CREDITS_MESSAGE,
+} from "../../src/bot/create-bot.js";
+import type { RateLimiter } from "../../src/bot/rate-limit.js";
 
 const OWNER = 1;
 const PAYING = 2;
@@ -67,10 +71,12 @@ type Sent = { method: string; payload: Record<string, unknown> };
 
 const fakeTelegram = async () => {
 	const sent: Sent[] = [];
+	const urls: string[] = [];
 	const server = createServer((req, res) => {
 		const chunks: Buffer[] = [];
 		req.on("data", (chunk: Buffer) => chunks.push(chunk));
 		req.on("end", () => {
+			urls.push(String(req.url));
 			sent.push({
 				method: String(req.url).split("/").pop() ?? "",
 				payload: JSON.parse(Buffer.concat(chunks).toString()),
@@ -89,7 +95,7 @@ const fakeTelegram = async () => {
 	if (address === null || typeof address === "string")
 		throw new Error("fake Telegram server has no port");
 	const { port } = address;
-	return { sent, apiRoot: `http://127.0.0.1:${port}`, server };
+	return { sent, urls, apiRoot: `http://127.0.0.1:${port}`, server };
 };
 
 const servers: Server[] = [];
@@ -98,10 +104,14 @@ const setup = async ({
 	allowRate = true,
 	paying = [PAYING],
 	handlers = [],
+	payments,
+	environment,
 }: {
 	allowRate?: boolean;
 	paying?: readonly number[];
 	handlers?: readonly Composer<Context>[];
+	payments?: { updates: Composer<Context>; commands: Composer<Context> };
+	environment?: "prod" | "test";
 } = {}) => {
 	const telegram = await fakeTelegram();
 	servers.push(telegram.server);
@@ -125,9 +135,11 @@ const setup = async ({
 		rateLimiter,
 		logger,
 		handlers,
+		...(payments && { payments }),
+		...(environment && { environment }),
 		apiRoot: telegram.apiRoot,
 	});
-	return { bot, sent, rateKeys, logger };
+	return { bot, sent, urls: telegram.urls, rateKeys, logger };
 };
 
 afterEach(async () => {
@@ -233,5 +245,118 @@ describe("bot error boundary", () => {
 			updateId: 7,
 			error: "plain",
 		});
+	});
+});
+
+const paymentComposers = () => {
+	const updates = new Composer<Context>();
+	updates.on("pre_checkout_query", (ctx) => ctx.answerPreCheckoutQuery(true));
+	updates.on("message:successful_payment", (ctx) => ctx.reply("credited"));
+	const commands = new Composer<Context>();
+	commands.command("buy", (ctx) => ctx.reply("invoice"));
+	return { updates, commands };
+};
+
+const preCheckout = (userId: number): Update => ({
+	update_id: 20,
+	pre_checkout_query: {
+		id: "q",
+		from: { id: userId, is_bot: false, first_name: "U" },
+		currency: "XTR",
+		total_amount: 100,
+		invoice_payload: "pack:100",
+	},
+});
+
+const successfulPayment = (userId: number): Update => ({
+	update_id: 21,
+	message: {
+		message_id: 30,
+		date: 0,
+		chat: { id: userId, type: "private", first_name: "U" },
+		from: { id: userId, is_bot: false, first_name: "U" },
+		successful_payment: {
+			currency: "XTR",
+			total_amount: 100,
+			invoice_payload: "pack:100",
+			telegram_payment_charge_id: "c",
+			provider_payment_charge_id: "",
+		},
+	},
+});
+
+describe("bot payments", () => {
+	it("lets a user without credits run /buy", async () => {
+		const { bot, sent } = await setup({ payments: paymentComposers() });
+
+		await bot.handleUpdate(
+			commandUpdate({ userId: BROKE, updateId: 1, command: "buy" }),
+		);
+
+		expect(sent.map((call) => call.payload.text)).toEqual(["invoice"]);
+	});
+
+	it("still rate limits /buy", async () => {
+		const { bot, sent } = await setup({
+			allowRate: false,
+			payments: paymentComposers(),
+		});
+
+		await bot.handleUpdate(
+			commandUpdate({ userId: BROKE, updateId: 1, command: "buy" }),
+		);
+
+		expect(sent).toHaveLength(0);
+	});
+
+	it("answers a pre-checkout query without a balance and past the rate limit", async () => {
+		const { bot, sent, rateKeys } = await setup({
+			allowRate: false,
+			payments: paymentComposers(),
+		});
+
+		await bot.handleUpdate(preCheckout(BROKE));
+
+		expect(sent.map((call) => call.method)).toEqual(["answerPreCheckoutQuery"]);
+		expect(rateKeys).toEqual([]);
+	});
+
+	it("handles a successful payment without a balance and past the rate limit", async () => {
+		const { bot, sent, rateKeys } = await setup({
+			allowRate: false,
+			payments: paymentComposers(),
+		});
+
+		await bot.handleUpdate(successfulPayment(BROKE));
+
+		expect(sent.map((call) => call.payload.text)).toEqual(["credited"]);
+		expect(rateKeys).toEqual([]);
+	});
+
+	it("points users without credits to /buy", async () => {
+		const { bot, sent } = await setup();
+
+		await bot.handleUpdate(startUpdate(BROKE));
+
+		expect(sent[0]?.payload.text).toBe(NO_CREDITS_MESSAGE);
+		expect(NO_CREDITS_MESSAGE).toContain("/buy");
+	});
+});
+
+describe("bot environment", () => {
+	it("calls the production API by default", async () => {
+		const { bot, urls } = await setup();
+
+		await bot.handleUpdate(startUpdate(PAYING));
+
+		expect(urls).toEqual(["/bot123:abc/sendMessage"]);
+	});
+
+	it("calls the Telegram test environment when asked to", async () => {
+		const { bot, urls } = await setup({ environment: "test" });
+
+		await bot.handleUpdate(startUpdate(PAYING));
+
+		expect(urls).toEqual(["/bot123:abc/test/sendMessage"]);
 	});
 });

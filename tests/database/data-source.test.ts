@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createDataSource } from "./data-source.js";
+import { createDataSource } from "../../src/database/data-source.js";
 
 describe("createDataSource", () => {
 	it("never synchronises the schema; only migrations change it", () => {

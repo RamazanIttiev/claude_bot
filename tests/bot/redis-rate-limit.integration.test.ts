@@ -1,6 +1,6 @@
 import { createClient } from "redis";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { createRedisRateLimiter } from "./redis-rate-limit.js";
+import { createRedisRateLimiter } from "../../src/bot/redis-rate-limit.js";
 
 const TEST_REDIS_URL = process.env.TEST_REDIS_URL ?? "redis://localhost:6379";
 const PREFIX = "test:ratelimit:";

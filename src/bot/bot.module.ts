@@ -29,6 +29,7 @@ import type { AppConfig } from "../config/env.js";
 import { BILLING, type Billing, createBilling } from "../credits/billing.js";
 import { type CreditLedger, createPostgresLedger } from "../credits/ledger.js";
 import { DATA_SOURCE, REDIS_CLIENT } from "../infra/infra.module.js";
+import { createPaymentHandlers } from "../payments/payment-handlers.js";
 import { BALANCE_CHECK, type BalanceCheck } from "./access.js";
 import { createBot } from "./create-bot.js";
 import { describeError } from "./describe-error.js";
@@ -40,6 +41,7 @@ import {
 
 export const BOT = Symbol("BOT");
 export const RATE_LIMITER = Symbol("RATE_LIMITER");
+const PAYMENT_HANDLERS = Symbol("PAYMENT_HANDLERS");
 
 const RATE_LIMIT_KEY_PREFIX = "ratelimit:";
 export const CREDIT_LEDGER = Symbol("CREDIT_LEDGER");
@@ -127,20 +129,41 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 				}),
 		},
 		{
+			provide: PAYMENT_HANDLERS,
+			inject: [APP_CONFIG, CREDIT_LEDGER],
+			useFactory: (config: AppConfig, ledger: CreditLedger) =>
+				createPaymentHandlers({
+					packs: config.packs,
+					ledger,
+					logger: new Logger("Payments"),
+					paySupportText: config.paySupportText,
+					termsText: config.termsText,
+				}),
+		},
+		{
 			provide: BOT,
-			inject: [APP_CONFIG, BALANCE_CHECK, RATE_LIMITER, CHAT_SERVICE],
+			inject: [
+				APP_CONFIG,
+				BALANCE_CHECK,
+				RATE_LIMITER,
+				CHAT_SERVICE,
+				PAYMENT_HANDLERS,
+			],
 			useFactory: (
 				config: AppConfig,
 				balances: BalanceCheck,
 				rateLimiter: RateLimiter,
 				chat: ChatService,
+				payments: ReturnType<typeof createPaymentHandlers>,
 			): Bot =>
 				createBot({
 					token: config.telegramBotToken,
 					ownerIds: config.ownerTelegramIds,
+					environment: config.telegramEnvironment,
 					balances,
 					rateLimiter,
 					logger: new Logger("Bot"),
+					payments,
 					handlers: [createChatHandlers({ chat })],
 				}),
 		},

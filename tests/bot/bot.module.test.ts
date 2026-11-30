@@ -1,18 +1,29 @@
 import { Logger } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
 import { Bot } from "grammy";
+import type { Update } from "grammy/types";
 import type { DataSource } from "typeorm";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CLAUDE_CLIENT, type ClaudeClient } from "../claude/claude-client.js";
-import { APP_CONFIG, ConfigModule } from "../config/config.module.js";
-import type { AppConfig } from "../config/env.js";
+import { BOT, BotModule } from "../../src/bot/bot.module.js";
+import { NO_CREDITS_MESSAGE } from "../../src/bot/create-bot.js";
+import {
+	CLAUDE_CLIENT,
+	type ClaudeClient,
+} from "../../src/claude/claude-client.js";
+import { APP_CONFIG, ConfigModule } from "../../src/config/config.module.js";
+import type { AppConfig } from "../../src/config/env.js";
 import {
 	DATA_SOURCE,
 	InfraModule,
 	REDIS_CLIENT,
-} from "../infra/infra.module.js";
-import { BOT, BotModule } from "./bot.module.js";
-import { NO_CREDITS_MESSAGE } from "./create-bot.js";
+} from "../../src/infra/infra.module.js";
+import { ALREADY_CREDITED_MESSAGE } from "../../src/payments/payment-handlers.js";
+import {
+	balances,
+	clearTables,
+	seedBalance,
+	usageRows,
+} from "../support/db.js";
 
 const config: AppConfig = {
 	port: 0,
@@ -33,6 +44,10 @@ const config: AppConfig = {
 		cacheReadPerMillion: 0,
 	},
 	marginPercent: 50,
+	telegramEnvironment: "prod",
+	packs: [{ stars: 100, credits: 1_000_000n }],
+	paySupportText: "support",
+	termsText: "terms",
 	rateLimit: { limit: 10, windowMs: 60_000 },
 };
 
@@ -113,7 +128,7 @@ describe("BotModule", () => {
 			}>(REDIS_CLIENT);
 			const staleKeys = await redis.keys("ratelimit:*");
 			if (staleKeys.length > 0) await redis.del(staleKeys);
-			await dataSource.query("TRUNCATE usage_log, balances");
+			await clearTables(dataSource);
 			const sent: { method: string; payload: Record<string, unknown> }[] = [];
 			bot.api.config.use(async (_prev, method, payload) => {
 				sent.push({ method, payload: { ...payload } });
@@ -138,8 +153,9 @@ describe("BotModule", () => {
 						text,
 					},
 				});
+			const update = (value: Update) => bot.handleUpdate(value);
 			const lastText = () => sent.at(-1)?.payload.text;
-			return { moduleRef, complete, dataSource, say, lastText };
+			return { moduleRef, complete, dataSource, say, lastText, sent, update };
 		};
 
 		it("answers an owner through Claude with the configured prompt and logs the usage without charging", async () => {
@@ -153,8 +169,13 @@ describe("BotModule", () => {
 			});
 			expect(lastText()).toBe("from claude");
 			expect(
-				await dataSource.query(
-					"SELECT user_id::text, model, cost_credits::text, charged_credits::text FROM usage_log",
+				(await usageRows(dataSource)).map(
+					({ user_id, model, cost_credits, charged_credits }) => ({
+						user_id,
+						model,
+						cost_credits,
+						charged_credits,
+					}),
 				),
 			).toEqual([
 				{
@@ -169,16 +190,14 @@ describe("BotModule", () => {
 
 		it("answers a user with credits and deducts the priced usage", async () => {
 			const { moduleRef, dataSource, say, lastText } = await open();
-			await dataSource.query(
-				"INSERT INTO balances (user_id, credits) VALUES (2, 50000)",
-			);
+			await seedBalance(dataSource, 2, 50000);
 
 			await say(2, "hello");
 
 			expect(lastText()).toBe("from claude");
-			expect(
-				await dataSource.query("SELECT credits::text FROM balances"),
-			).toEqual([{ credits: "39500" }]);
+			expect(await balances(dataSource)).toEqual([
+				{ userId: 2, credits: 39500n },
+			]);
 			await moduleRef.close();
 		});
 
@@ -189,6 +208,60 @@ describe("BotModule", () => {
 
 			expect(lastText()).toBe(NO_CREDITS_MESSAGE);
 			expect(complete).not.toHaveBeenCalled();
+			await moduleRef.close();
+		});
+
+		it("sells credits end to end: invoice, pre-checkout, one grant even if Telegram repeats the payment", async () => {
+			const { moduleRef, dataSource, lastText, sent, update } = await open();
+			const payment = {
+				update_id: 9,
+				message: {
+					message_id: 5,
+					date: 0,
+					chat: { id: 4, type: "private" as const, first_name: "U" },
+					from: { id: 4, is_bot: false, first_name: "U" },
+					successful_payment: {
+						currency: "XTR",
+						total_amount: 100,
+						invoice_payload: "pack:100",
+						telegram_payment_charge_id: "charge-e2e",
+						provider_payment_charge_id: "",
+					},
+				},
+			};
+
+			await update({
+				update_id: 7,
+				message: {
+					message_id: 4,
+					date: 0,
+					chat: { id: 4, type: "private", first_name: "U" },
+					from: { id: 4, is_bot: false, first_name: "U" },
+					text: "/buy",
+					entities: [{ type: "bot_command", offset: 0, length: 4 }],
+				},
+			});
+			await update({
+				update_id: 8,
+				pre_checkout_query: {
+					id: "q",
+					from: { id: 4, is_bot: false, first_name: "U" },
+					currency: "XTR",
+					total_amount: 100,
+					invoice_payload: "pack:100",
+				},
+			});
+			await update(payment);
+			await update(payment);
+
+			expect(sent.map((call) => call.method)).toContain("sendInvoice");
+			expect(
+				sent.find((call) => call.method === "answerPreCheckoutQuery")?.payload,
+			).toMatchObject({ ok: true });
+			expect(lastText()).toBe(ALREADY_CREDITED_MESSAGE);
+			expect(await balances(dataSource)).toEqual([
+				{ userId: 4, credits: 1_000_000n },
+			]);
 			await moduleRef.close();
 		});
 

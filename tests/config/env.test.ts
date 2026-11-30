@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseEnv } from "./env.js";
+import { parseEnv } from "../../src/config/env.js";
 
 const validEnv = {
 	TELEGRAM_BOT_TOKEN: "123:abc",
@@ -167,5 +167,83 @@ describe("parseEnv", () => {
 		});
 
 		expect(config.rateLimit).toEqual({ limit: 3, windowMs: 5000 });
+	});
+
+	it("defaults to one credit pack", () => {
+		expect(parseEnv(validEnv).packs).toEqual([
+			{ stars: 100, credits: 1_000_000n },
+		]);
+	});
+
+	it("reads credit packs as stars:credits pairs", () => {
+		const config = parseEnv({
+			...validEnv,
+			STARS_PACKS: "50:400000, 500:9007199254740993",
+		});
+
+		expect(config.packs).toEqual([
+			{ stars: 50, credits: 400_000n },
+			{ stars: 500, credits: 9_007_199_254_740_993n },
+		]);
+	});
+
+	it.each([
+		"",
+		"100",
+		"100:",
+		":100",
+		"0:100",
+		"100:0",
+		"-1:5",
+		"1.5:5",
+		"5:1.5",
+		"1e2:5",
+		"100:5,",
+		"100:5;200:6",
+		"100:5,100:6",
+	])("rejects STARS_PACKS %j", (value) => {
+		expect(() => parseEnv({ ...validEnv, STARS_PACKS: value })).toThrowError(
+			/STARS_PACKS/,
+		);
+	});
+
+	it("rejects a pack above what the database and Telegram can hold", () => {
+		expect(() =>
+			parseEnv({ ...validEnv, STARS_PACKS: "2147483648:5" }),
+		).toThrowError(/STARS_PACKS/);
+		expect(() =>
+			parseEnv({ ...validEnv, STARS_PACKS: "5:9223372036854775808" }),
+		).toThrowError(/STARS_PACKS/);
+	});
+
+	it("has placeholder support and terms texts that the owner can override", () => {
+		const defaults = parseEnv(validEnv);
+		expect(defaults.paySupportText).toMatch(/./);
+		expect(defaults.termsText).toMatch(/./);
+
+		const custom = parseEnv({
+			...validEnv,
+			PAYSUPPORT_TEXT: "write to @owner",
+			TERMS_TEXT: "no refunds here",
+		});
+		expect(custom.paySupportText).toBe("write to @owner");
+		expect(custom.termsText).toBe("no refunds here");
+		expect(() => parseEnv({ ...validEnv, TERMS_TEXT: "" })).toThrowError(
+			/TERMS_TEXT/,
+		);
+		expect(() => parseEnv({ ...validEnv, PAYSUPPORT_TEXT: "" })).toThrowError(
+			/PAYSUPPORT_TEXT/,
+		);
+	});
+
+	it("talks to the production Telegram environment unless told otherwise", () => {
+		expect(parseEnv(validEnv).telegramEnvironment).toBe("prod");
+		expect(
+			parseEnv({ ...validEnv, TELEGRAM_ENVIRONMENT: "test" })
+				.telegramEnvironment,
+		).toBe("test");
+		expect(() =>
+			parseEnv({ ...validEnv, TELEGRAM_ENVIRONMENT: "staging" }),
+		).toThrowError(/TELEGRAM_ENVIRONMENT/);
 	});
 });

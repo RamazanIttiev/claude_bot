@@ -31,6 +31,40 @@ const nonNegativeInt = (fallback: number) =>
 		.pipe(z.number().int().nonnegative())
 		.default(fallback);
 
+const MAX_STARS = 2_147_483_647;
+const MAX_CREDITS = 9_223_372_036_854_775_807n;
+
+export type Pack = { readonly stars: number; readonly credits: bigint };
+
+const digits = z.string().regex(/^\d+$/);
+
+const pack = z
+	.string()
+	.transform((entry) => entry.split(":"))
+	.pipe(z.tuple([digits, digits]))
+	.transform(
+		([stars, credits]): Pack => ({
+			stars: Number(stars),
+			credits: BigInt(credits),
+		}),
+	)
+	.pipe(
+		z.object({
+			stars: z.number().int().positive().max(MAX_STARS),
+			credits: z.bigint().positive().max(MAX_CREDITS),
+		}),
+	);
+
+const packs = z
+	.string()
+	.transform((value) => value.split(",").map((entry) => entry.trim()))
+	.pipe(z.array(pack).min(1))
+	.refine(
+		(list) => new Set(list.map((entry) => entry.stars)).size === list.length,
+		"duplicate Stars price",
+	)
+	.default([{ stars: 100, credits: 1_000_000n }]);
+
 const envSchema = z.object({
 	PORT: port,
 	TELEGRAM_BOT_TOKEN: z.string().min(1),
@@ -49,6 +83,20 @@ const envSchema = z.object({
 	MARGIN_PERCENT: nonNegativeInt(50),
 	RATE_LIMIT_MESSAGES: positiveInt(10),
 	RATE_LIMIT_WINDOW_SECONDS: positiveInt(60),
+	TELEGRAM_ENVIRONMENT: z.enum(["prod", "test"]).default("prod"),
+	STARS_PACKS: packs,
+	PAYSUPPORT_TEXT: z
+		.string()
+		.min(1)
+		.default(
+			"Payment problems: this bot cannot refund automatically yet. Please contact the bot owner and include the payment id shown after your purchase.",
+		),
+	TERMS_TEXT: z
+		.string()
+		.min(1)
+		.default(
+			"Credits are bought with Telegram Stars and spent on AI replies. Credits are non-transferable. Send /paysupport for payment problems.",
+		),
 	SYSTEM_PROMPT: z
 		.string()
 		.min(1)
@@ -71,6 +119,10 @@ export type AppConfig = {
 	readonly systemPrompt: string;
 	readonly rates: Rates;
 	readonly marginPercent: number;
+	readonly telegramEnvironment: "prod" | "test";
+	readonly packs: readonly Pack[];
+	readonly paySupportText: string;
+	readonly termsText: string;
 	readonly rateLimit: { readonly limit: number; readonly windowMs: number };
 };
 
@@ -103,6 +155,10 @@ export const parseEnv = (
 			cacheReadPerMillion: result.data.PRICE_CACHE_READ_CREDITS_PER_MTOK,
 		},
 		marginPercent: result.data.MARGIN_PERCENT,
+		telegramEnvironment: result.data.TELEGRAM_ENVIRONMENT,
+		packs: result.data.STARS_PACKS,
+		paySupportText: result.data.PAYSUPPORT_TEXT,
+		termsText: result.data.TERMS_TEXT,
 		rateLimit: {
 			limit: result.data.RATE_LIMIT_MESSAGES,
 			windowMs: result.data.RATE_LIMIT_WINDOW_SECONDS * 1000,

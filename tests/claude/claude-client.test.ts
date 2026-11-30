@@ -4,7 +4,7 @@ import {
 	createClaudeClient,
 	type MessagesApi,
 	type MessagesResponse,
-} from "./claude-client.js";
+} from "../../src/claude/claude-client.js";
 
 const response = (
 	overrides: Partial<MessagesResponse> = {},

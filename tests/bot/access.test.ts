@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isOwner, noBalances } from "./access.js";
+import { isOwner, noBalances } from "../../src/bot/access.js";
 
 describe("isOwner", () => {
 	it("recognises configured owner ids only", () => {

@@ -1,5 +1,10 @@
 import type { DataSource } from "typeorm";
 import type { Usage } from "../claude/claude-client.js";
+import {
+	BalanceEntity,
+	PaymentEntity,
+	UsageLogEntity,
+} from "../database/entities/index.js";
 
 export type RecordUsageInput = {
 	readonly userId: number;
@@ -9,57 +14,95 @@ export type RecordUsageInput = {
 	readonly billable: boolean;
 };
 
+export type GrantPaymentInput = {
+	readonly userId: number;
+	readonly chargeId: string;
+	readonly stars: number;
+	readonly credits: bigint;
+	readonly payload: string;
+};
+
+export type GrantPaymentResult =
+	| { readonly kind: "granted"; readonly balance: bigint }
+	| { readonly kind: "duplicate" };
+
 export type CreditLedger = {
+	grantPayment(input: GrantPaymentInput): Promise<GrantPaymentResult>;
 	balanceOf(userId: number): Promise<bigint>;
 	recordUsage(input: RecordUsageInput): Promise<{ readonly charged: bigint }>;
 };
 
-type BalanceRow = { readonly credits: string };
-type ChargeRow = { readonly charged: string };
+const LOCK = { mode: "pessimistic_write" } as const;
 
 export const createPostgresLedger = ({
 	database,
 }: {
-	readonly database: Pick<DataSource, "transaction" | "query">;
+	readonly database: Pick<DataSource, "transaction" | "getRepository">;
 }): CreditLedger => ({
 	balanceOf: async (userId) => {
-		const rows: BalanceRow[] = await database.query(
-			"SELECT credits::text AS credits FROM balances WHERE user_id = $1",
-			[userId],
-		);
-		return BigInt(rows[0]?.credits ?? 0);
+		const row = await database
+			.getRepository(BalanceEntity)
+			.findOneBy({ userId });
+		return row?.credits ?? 0n;
 	},
+	grantPayment: ({ userId, chargeId, stars, credits, payload }) =>
+		database.transaction(async (manager) => {
+			const inserted = await manager
+				.getRepository(PaymentEntity)
+				.createQueryBuilder()
+				.insert()
+				.values({
+					telegramPaymentChargeId: chargeId,
+					userId,
+					stars,
+					credits,
+					payload,
+				})
+				.orIgnore()
+				.returning("telegram_payment_charge_id")
+				.execute();
+			if (inserted.raw.length === 0) return { kind: "duplicate" } as const;
+			const balances = manager.getRepository(BalanceEntity);
+			await balances
+				.createQueryBuilder()
+				.insert()
+				.values({ userId, credits: 0n })
+				.orIgnore()
+				.execute();
+			const row = await balances.findOneOrFail({
+				where: { userId },
+				lock: LOCK,
+			});
+			const balance = row.credits + credits;
+			await balances.update(
+				{ userId },
+				{ credits: balance, updatedAt: new Date() },
+			);
+			return { kind: "granted", balance } as const;
+		}),
 	recordUsage: ({ userId, model, usage, cost, billable }) =>
 		database.transaction(async (manager) => {
-			const rows: ChargeRow[] = billable
-				? await manager.query(
-						"SELECT LEAST(credits, $2::bigint)::text AS charged FROM balances WHERE user_id = $1 FOR UPDATE",
-						[userId, String(cost)],
-					)
-				: [];
-			const charged = BigInt(rows[0]?.charged ?? 0);
+			const balances = manager.getRepository(BalanceEntity);
+			const row = billable
+				? await balances.findOne({ where: { userId }, lock: LOCK })
+				: null;
+			const available = row?.credits ?? 0n;
+			const charged = available < cost ? available : cost;
 			if (charged > 0n)
-				await manager.query(
-					"UPDATE balances SET credits = credits - $2::bigint, updated_at = now() WHERE user_id = $1",
-					[userId, String(charged)],
+				await balances.update(
+					{ userId },
+					{ credits: available - charged, updatedAt: new Date() },
 				);
-			await manager.query(
-				`INSERT INTO usage_log (
-					user_id, model, input_tokens, output_tokens,
-					cache_creation_input_tokens, cache_read_input_tokens,
-					cost_credits, charged_credits
-				) VALUES ($1, $2, $3, $4, $5, $6, $7::bigint, $8::bigint)`,
-				[
-					userId,
-					model,
-					usage.inputTokens,
-					usage.outputTokens,
-					usage.cacheCreationInputTokens,
-					usage.cacheReadInputTokens,
-					String(cost),
-					String(charged),
-				],
-			);
+			await manager.getRepository(UsageLogEntity).insert({
+				userId,
+				model,
+				inputTokens: usage.inputTokens,
+				outputTokens: usage.outputTokens,
+				cacheCreationInputTokens: usage.cacheCreationInputTokens,
+				cacheReadInputTokens: usage.cacheReadInputTokens,
+				costCredits: cost,
+				chargedCredits: charged,
+			});
 			return { charged };
 		}),
 });
