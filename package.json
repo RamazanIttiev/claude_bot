@@ -1,0 +1,33 @@
+{
+	"name": "claude-bot",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"packageManager": "pnpm@10.33.0",
+	"engines": {
+		"node": ">=26"
+	},
+	"scripts": {
+		"check": "biome check .",
+		"typecheck": "tsc --noEmit",
+		"test": "vitest run",
+		"test:coverage": "vitest run --coverage",
+		"mutate": "stryker run"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "^2.6.9",
+		"@stryker-mutator/core": "^10.1.1",
+		"@stryker-mutator/typescript-checker": "^10.1.1",
+		"@stryker-mutator/vitest-runner": "^10.1.1",
+		"@swc/core": "^1.16.22",
+		"@types/node": "^26.6.11",
+		"@vitest/coverage-v8": "^5.1.2",
+		"typescript": "^6.0.3",
+		"unplugin-swc": "^2.0.0",
+		"vite-tsconfig-paths": "^6.1.1",
+		"vitest": "^5.1.2"
+	},
+	"dependencies": {
+		"zod": "^4.6.7"
+	}
+}

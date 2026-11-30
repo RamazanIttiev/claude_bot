@@ -1,0 +1,11 @@
+node_modules/
+dist/
+coverage/
+reports/
+.stryker-tmp/
+.env
+.env.*
+!.env.example
+graphify-out/
+.DS_Store
+.ideaprompt.txt
