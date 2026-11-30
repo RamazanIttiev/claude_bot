@@ -51,6 +51,9 @@ export const CREDIT_LEDGER = Symbol("CREDIT_LEDGER");
 const REQUEST_QUOTA = Symbol("REQUEST_QUOTA");
 const CLAUDE_REQUEST = { timeoutMs: 60_000, maxRetries: 2 };
 
+const unlimitedOwners = (config: AppConfig): readonly number[] =>
+	config.ownersUnlimited ? config.ownerTelegramIds : [];
+
 class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 	private readonly logger = new Logger(BotLifecycle.name);
 
@@ -87,8 +90,7 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 						paid: { model: config.paidModel, rates: config.paidRates },
 						free: { model: config.freeModel, rates: config.freeRates },
 					},
-					marginPercent: config.marginPercent,
-					ownerIds: config.ownerTelegramIds,
+					ownerIds: unlimitedOwners(config),
 				}),
 		},
 		{
@@ -120,7 +122,7 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 						auth: config.claudeAuth,
 						...CLAUDE_REQUEST,
 					}),
-					model: config.paidModel,
+					models: { paid: config.paidModel, free: config.freeModel },
 					maxOutputTokens: config.maxOutputTokens,
 				}),
 		},
@@ -132,6 +134,7 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 				BILLING,
 				HISTORY_STORE,
 				REQUEST_QUOTA,
+				CREDIT_LEDGER,
 			],
 			useFactory: (
 				config: AppConfig,
@@ -139,17 +142,20 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 				billing: Billing,
 				history: HistoryStore,
 				quota: RequestQuota,
+				ledger: CreditLedger,
 			): ChatService =>
 				createChatService({
 					claude,
 					billing,
 					history,
 					quota,
-					ownerIds: config.ownerTelegramIds,
+					balances: ledger,
+					ownerIds: unlimitedOwners(config),
 					clock: () => new Date(),
 					systemPrompt: config.systemPrompt,
 					maxInputChars: config.maxInputChars,
 					historyMaxMessages: config.historyMaxMessages,
+					freeHistoryMaxMessages: config.freeHistoryMaxMessages,
 				}),
 		},
 		{

@@ -42,6 +42,7 @@ export const usageRows = async (dataSource: DataSource) =>
 		cache_read_input_tokens: row.cacheReadInputTokens,
 		cost_credits: String(row.costCredits),
 		charged_credits: String(row.chargedCredits),
+		tier: row.tier,
 	}));
 
 export const paymentRows = async (dataSource: DataSource) =>

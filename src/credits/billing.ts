@@ -19,26 +19,22 @@ export type Billing = {
 export const createBilling = ({
 	ledger,
 	models,
-	marginPercent,
 	ownerIds,
 }: {
 	readonly ledger: Pick<CreditLedger, "recordUsage">;
 	readonly models: Record<Tier, ModelPricing>;
-	readonly marginPercent: number;
 	readonly ownerIds: readonly number[];
 }): Billing => ({
 	record: async ({ userId, usage, tier }) => {
 		const { model, rates } = models[tier];
+		const owner = isOwner({ ownerIds, userId });
 		await ledger.recordUsage({
 			userId,
 			model,
 			usage,
-			cost: priceUsage({
-				usage,
-				rates,
-				marginPercent: tier === "free" ? 0 : marginPercent,
-			}),
-			billable: tier === "paid" && !isOwner({ ownerIds, userId }),
+			cost: priceUsage({ usage, rates }),
+			billable: tier === "paid" && !owner,
+			tier: owner ? "owner" : tier,
 		});
 	},
 });

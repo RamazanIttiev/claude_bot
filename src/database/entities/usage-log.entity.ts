@@ -34,6 +34,9 @@ export class UsageLogEntity {
 	})
 	chargedCredits!: bigint;
 
+	@Column({ type: "text", default: "paid" })
+	tier!: "free" | "paid" | "owner";
+
 	@Column({ name: "created_at", type: "timestamptz", default: () => "now()" })
 	createdAt!: Date;
 }

@@ -34,14 +34,13 @@ const setup = () => {
 			paid: { model: "paid-model", rates: PAID_RATES },
 			free: { model: "free-model", rates: FREE_RATES },
 		},
-		marginPercent: 50,
 		ownerIds: [7],
 	});
 	return { billing, recordUsage };
 };
 
 describe("billing", () => {
-	it("records a paid request with the paid model's price and the margin, as billable", async () => {
+	it("records a paid request at the paid model's real cost, with no margin, as billable", async () => {
 		const { billing, recordUsage } = setup();
 
 		await billing.record({ userId: 1, usage, tier: "paid" });
@@ -50,12 +49,13 @@ describe("billing", () => {
 			userId: 1,
 			model: "paid-model",
 			usage,
-			cost: 10_500n,
+			cost: 7_000n,
 			billable: true,
+			tier: "paid",
 		});
 	});
 
-	it("records a free request with the free model's upstream price, without margin and never billable", async () => {
+	it("records a free request with the free model's real cost and never billable", async () => {
 		const { billing, recordUsage } = setup();
 
 		await billing.record({ userId: 1, usage, tier: "free" });
@@ -66,7 +66,22 @@ describe("billing", () => {
 			usage,
 			cost: 350n,
 			billable: false,
+			tier: "free",
 		});
+	});
+
+	it("logs an owner's free-tier request as owner too, never billable", async () => {
+		const { billing, recordUsage } = setup();
+
+		await billing.record({ userId: 7, usage, tier: "free" });
+
+		expect(recordUsage).toHaveBeenCalledWith(
+			expect.objectContaining({
+				model: "free-model",
+				billable: false,
+				tier: "owner",
+			}),
+		);
 	});
 
 	it("records usage for an owner without charging", async () => {
@@ -75,7 +90,7 @@ describe("billing", () => {
 		await billing.record({ userId: 7, usage, tier: "paid" });
 
 		expect(recordUsage).toHaveBeenCalledWith(
-			expect.objectContaining({ userId: 7, billable: false }),
+			expect.objectContaining({ userId: 7, billable: false, tier: "owner" }),
 		);
 	});
 });

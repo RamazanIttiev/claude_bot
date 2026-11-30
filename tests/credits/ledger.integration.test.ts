@@ -70,6 +70,7 @@ describe("postgres credit ledger", () => {
 			usage: usage(),
 			cost: 120n,
 			billable: true,
+			tier: "paid",
 		});
 
 		expect(result).toEqual({ charged: 120n });
@@ -84,6 +85,7 @@ describe("postgres credit ledger", () => {
 				cache_read_input_tokens: 2,
 				cost_credits: "120",
 				charged_credits: "120",
+				tier: "paid",
 			},
 		]);
 	});
@@ -98,6 +100,7 @@ describe("postgres credit ledger", () => {
 			usage: usage(),
 			cost: 100n,
 			billable: true,
+			tier: "paid",
 		});
 
 		expect(result).toEqual({ charged: 100n });
@@ -114,6 +117,7 @@ describe("postgres credit ledger", () => {
 			usage: usage(),
 			cost: 120n,
 			billable: true,
+			tier: "paid",
 		});
 
 		expect(result).toEqual({ charged: 50n });
@@ -132,6 +136,7 @@ describe("postgres credit ledger", () => {
 			usage: usage(),
 			cost: 120n,
 			billable: true,
+			tier: "paid",
 		});
 
 		expect(result).toEqual({ charged: 0n });
@@ -151,13 +156,61 @@ describe("postgres credit ledger", () => {
 			usage: usage(),
 			cost: 120n,
 			billable: false,
+			tier: "free",
 		});
 
 		expect(result).toEqual({ charged: 0n });
 		expect(await ledger.balanceOf(42)).toBe(500n);
 		expect(await logRows()).toMatchObject([
-			{ cost_credits: "120", charged_credits: "0" },
+			{ cost_credits: "120", charged_credits: "0", tier: "free" },
 		]);
+	});
+
+	it("logs the tier of an owner's request", async () => {
+		const ledger = createPostgresLedger({ database: dataSource });
+
+		await ledger.recordUsage({
+			userId: 1,
+			model: "m",
+			usage: usage(),
+			cost: 5n,
+			billable: false,
+			tier: "owner",
+		});
+
+		expect(await logRows()).toMatchObject([{ tier: "owner" }]);
+	});
+
+	it("rejects a tier the log does not know", async () => {
+		const ledger = createPostgresLedger({ database: dataSource });
+
+		await expect(
+			ledger.recordUsage({
+				userId: 1,
+				model: "m",
+				usage: usage(),
+				cost: 5n,
+				billable: false,
+				tier: "vip" as never,
+			}),
+		).rejects.toThrowError();
+	});
+
+	it("never charges another user's balance when the payer has none", async () => {
+		await seed(2, 100);
+		const ledger = createPostgresLedger({ database: dataSource });
+
+		const result = await ledger.recordUsage({
+			userId: 1,
+			model: "m",
+			usage: usage(),
+			cost: 30n,
+			billable: true,
+			tier: "paid",
+		});
+
+		expect(result).toEqual({ charged: 0n });
+		expect(await ledger.balanceOf(2)).toBe(100n);
 	});
 
 	it("keeps users apart", async () => {
@@ -171,6 +224,7 @@ describe("postgres credit ledger", () => {
 			usage: usage(),
 			cost: 30n,
 			billable: true,
+			tier: "paid",
 		});
 
 		expect(await ledger.balanceOf(1)).toBe(70n);
@@ -189,6 +243,7 @@ describe("postgres credit ledger", () => {
 					usage: usage(),
 					cost: 10n,
 					billable: true,
+					tier: "paid",
 				}),
 			),
 		);
@@ -210,6 +265,7 @@ describe("postgres credit ledger", () => {
 				usage: usage({ inputTokens: 2 ** 40 }),
 				cost: 120n,
 				billable: true,
+				tier: "paid",
 			}),
 		).rejects.toThrowError();
 
@@ -326,6 +382,8 @@ describe("payment grants", () => {
 describe("credit migrations", () => {
 	it("can be reverted and applied again", async () => {
 		const runner = dataSource.createQueryRunner();
+		await dataSource.undoLastMigration();
+		expect(await runner.hasColumn("usage_log", "tier")).toBe(false);
 		await dataSource.undoLastMigration();
 		expect(await runner.hasTable("request_usage")).toBe(false);
 		await dataSource.undoLastMigration();

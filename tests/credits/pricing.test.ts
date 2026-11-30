@@ -6,7 +6,7 @@ const rates: Rates = {
 	inputPerMillion: 2_000_000,
 	outputPerMillion: 10_000_000,
 	cacheWritePerMillion: 2_500_000,
-	cacheReadPerMillion: 200_000,
+	cacheReadPerMillion: 100_000,
 };
 
 const usage = (overrides: Partial<Usage> = {}): Usage => ({
@@ -23,7 +23,6 @@ describe("priceUsage", () => {
 			priceUsage({
 				usage: usage({ inputTokens: 1_000_000 }),
 				rates,
-				marginPercent: 0,
 			}),
 		).toBe(2_000_000n);
 	});
@@ -33,9 +32,14 @@ describe("priceUsage", () => {
 			priceUsage({
 				usage: usage({ outputTokens: 1_000 }),
 				rates,
-				marginPercent: 0,
 			}),
 		).toBe(10_000n);
+	});
+
+	it("never adds a margin: the cost is what the usage cost upstream", () => {
+		expect(priceUsage({ usage: usage({ outputTokens: 1_000 }), rates })).toBe(
+			10_000n,
+		);
 	});
 
 	it("prices cache writes and cache reads at their own rates", () => {
@@ -46,19 +50,8 @@ describe("priceUsage", () => {
 					cacheReadInputTokens: 1_000_000,
 				}),
 				rates,
-				marginPercent: 0,
 			}),
-		).toBe(2_700_000n);
-	});
-
-	it("adds the margin on top of the upstream cost", () => {
-		expect(
-			priceUsage({
-				usage: usage({ outputTokens: 1_000 }),
-				rates,
-				marginPercent: 50,
-			}),
-		).toBe(15_000n);
+		).toBe(2_600_000n);
 	});
 
 	it("rounds up so any non-zero usage costs at least one credit", () => {
@@ -66,13 +59,12 @@ describe("priceUsage", () => {
 			priceUsage({
 				usage: usage({ cacheReadInputTokens: 1 }),
 				rates: { ...rates, cacheReadPerMillion: 1 },
-				marginPercent: 0,
 			}),
 		).toBe(1n);
 	});
 
 	it("charges nothing for zero usage", () => {
-		expect(priceUsage({ usage: usage(), rates, marginPercent: 100 })).toBe(0n);
+		expect(priceUsage({ usage: usage(), rates })).toBe(0n);
 	});
 
 	it("computes large amounts with integer arithmetic", () => {
@@ -80,8 +72,7 @@ describe("priceUsage", () => {
 			priceUsage({
 				usage: usage({ inputTokens: 123_456_789 }),
 				rates: { ...rates, inputPerMillion: 3_333_333 },
-				marginPercent: 7,
 			}),
-		).toBe(440_329_171n);
+		).toBe(411_522_589n);
 	});
 });

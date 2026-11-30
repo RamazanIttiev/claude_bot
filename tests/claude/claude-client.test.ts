@@ -24,19 +24,20 @@ const setup = (reply: MessagesResponse = response()) => {
 	const create = vi.fn<MessagesApi["create"]>(async () => reply);
 	const client = createClaudeClient({
 		messages: { create },
-		model: "claude-sonnet-5-5",
+		models: { paid: "claude-sonnet-5-5", free: "claude-haiku-5-5" },
 		maxOutputTokens: 1000,
 	});
 	return { create, client };
 };
 
 const request: CompletionRequest = {
+	tier: "paid",
 	system: "Be kind.",
 	messages: [{ role: "user", content: "Hello" }],
 };
 
 describe("createClaudeClient", () => {
-	it("sends the configured model, token cap, system prompt and messages", async () => {
+	it("sends the paid model, token cap, system prompt and messages", async () => {
 		const { create, client } = setup();
 
 		await client.complete(request);
@@ -47,6 +48,16 @@ describe("createClaudeClient", () => {
 			system: "Be kind.",
 			messages: [{ role: "user", content: "Hello" }],
 		});
+	});
+
+	it("sends the free model for a free request", async () => {
+		const { create, client } = setup();
+
+		await client.complete({ ...request, tier: "free" });
+
+		expect(create).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ model: "claude-haiku-5-5" }),
+		);
 	});
 
 	it("returns the reply text and the stop reason", async () => {
@@ -143,7 +154,7 @@ describe("createClaudeClient", () => {
 			.mockRejectedValue(new Error("down"));
 		const client = createClaudeClient({
 			messages: { create },
-			model: "m",
+			models: { paid: "m", free: "m" },
 			maxOutputTokens: 1,
 		});
 
