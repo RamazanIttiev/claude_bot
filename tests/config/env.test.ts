@@ -323,6 +323,12 @@ describe("parseEnv", () => {
 		);
 	});
 
+	it("names the problem when a top-up amount appears twice", () => {
+		expect(() =>
+			parseEnv({ ...validEnv, STARS_PACKS: "100,100" }),
+		).toThrowError(/STARS_PACKS: duplicate Stars price/);
+	});
+
 	it("rejects a top-up above what Telegram and the database can hold", () => {
 		expect(() =>
 			parseEnv({ ...validEnv, STARS_PACKS: "2147483648" }),
