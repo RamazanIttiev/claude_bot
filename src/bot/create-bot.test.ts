@@ -1,0 +1,237 @@
+import { createServer, type Server } from "node:http";
+import { Composer, type Context } from "grammy";
+import type { Update } from "grammy/types";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { BalanceCheck } from "./access.js";
+import { type BotInfo, createBot } from "./create-bot.js";
+import type { RateLimiter } from "./rate-limit.js";
+
+const OWNER = 1;
+const PAYING = 2;
+const BROKE = 3;
+
+const botInfo: BotInfo = {
+	id: 99,
+	is_bot: true as const,
+	first_name: "Test",
+	username: "test_bot",
+	can_join_groups: true,
+	can_read_all_group_messages: false,
+	supports_inline_queries: false,
+	can_connect_to_business: false,
+	has_main_web_app: false,
+	supports_guest_queries: false,
+	needs_inline_query_location: false,
+	has_topic_sidebar: false,
+	can_manage_bots: false,
+	supports_join_request_queries: false,
+	has_topics_enabled: false,
+	allows_users_to_create_topics: false,
+};
+
+const commandUpdate = ({
+	userId,
+	updateId,
+	command,
+}: {
+	userId: number;
+	updateId: number;
+	command: string;
+}): Update => ({
+	update_id: updateId,
+	message: {
+		message_id: 10,
+		date: 0,
+		chat: { id: userId, type: "private", first_name: "U" },
+		from: { id: userId, is_bot: false, first_name: "U" },
+		text: `/${command}`,
+		entities: [{ type: "bot_command", offset: 0, length: command.length + 1 }],
+	},
+});
+
+const startUpdate = (userId: number, updateId = 1) =>
+	commandUpdate({ userId, updateId, command: "start" });
+
+const boomUpdate = (updateId: number) =>
+	commandUpdate({ userId: OWNER, updateId, command: "boom" });
+
+const boomWith = (fail: () => unknown) => {
+	const composer = new Composer<Context>();
+	composer.command("boom", async () => {
+		await fail();
+	});
+	return composer;
+};
+
+type Sent = { method: string; payload: Record<string, unknown> };
+
+const fakeTelegram = async () => {
+	const sent: Sent[] = [];
+	const server = createServer((req, res) => {
+		const chunks: Buffer[] = [];
+		req.on("data", (chunk: Buffer) => chunks.push(chunk));
+		req.on("end", () => {
+			sent.push({
+				method: String(req.url).split("/").pop() ?? "",
+				payload: JSON.parse(Buffer.concat(chunks).toString()),
+			});
+			res.setHeader("content-type", "application/json");
+			res.end(
+				JSON.stringify({
+					ok: true,
+					result: { message_id: 1, date: 0, chat: { id: 1, type: "private" } },
+				}),
+			);
+		});
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const address = server.address();
+	if (address === null || typeof address === "string")
+		throw new Error("fake Telegram server has no port");
+	const { port } = address;
+	return { sent, apiRoot: `http://127.0.0.1:${port}`, server };
+};
+
+const servers: Server[] = [];
+
+const setup = async ({
+	allowRate = true,
+	paying = [PAYING],
+	handlers = [],
+}: {
+	allowRate?: boolean;
+	paying?: readonly number[];
+	handlers?: readonly Composer<Context>[];
+} = {}) => {
+	const telegram = await fakeTelegram();
+	servers.push(telegram.server);
+	const { sent } = telegram;
+	const rateKeys: string[] = [];
+	const rateLimiter: RateLimiter = {
+		tryConsume: async (key) => {
+			rateKeys.push(key);
+			return allowRate;
+		},
+	};
+	const balances: BalanceCheck = {
+		hasPositiveBalance: async (userId) => paying.includes(userId),
+	};
+	const logger = { error: vi.fn() };
+	const bot = createBot({
+		token: "123:abc",
+		botInfo,
+		ownerIds: [OWNER],
+		balances,
+		rateLimiter,
+		logger,
+		handlers,
+		apiRoot: telegram.apiRoot,
+	});
+	return { bot, sent, rateKeys, logger };
+};
+
+afterEach(async () => {
+	await Promise.all(
+		servers
+			.splice(0)
+			.map((server) => new Promise((resolve) => server.close(resolve))),
+	);
+});
+
+describe("bot access control", () => {
+	it("greets an owner without checking the balance", async () => {
+		const { bot, sent } = await setup({ paying: [] });
+
+		await bot.handleUpdate(startUpdate(OWNER));
+
+		expect(sent).toHaveLength(1);
+		expect(sent[0]?.method).toBe("sendMessage");
+		expect(sent[0]?.payload.chat_id).toBe(OWNER);
+	});
+
+	it("greets a user with a positive balance", async () => {
+		const { bot, sent } = await setup();
+
+		await bot.handleUpdate(startUpdate(PAYING));
+
+		expect(sent).toHaveLength(1);
+		expect(sent[0]?.payload.text).toContain("Hello");
+	});
+
+	it("tells a user without credits that they need credits", async () => {
+		const { bot, sent } = await setup();
+
+		await bot.handleUpdate(startUpdate(BROKE));
+
+		expect(sent).toHaveLength(1);
+		expect(sent[0]?.payload.text).toContain("credits");
+		expect(sent[0]?.payload.text).not.toContain("Hello");
+	});
+
+	it("ignores updates that have no sender", async () => {
+		const { bot, sent } = await setup();
+
+		await bot.handleUpdate({
+			update_id: 5,
+			channel_post: {
+				message_id: 1,
+				date: 0,
+				chat: { id: -100, type: "channel", title: "News" },
+				text: "/start",
+			},
+		});
+
+		expect(sent).toHaveLength(0);
+	});
+});
+
+describe("bot rate limiting", () => {
+	it("keys the limit by user id", async () => {
+		const { bot, rateKeys } = await setup();
+
+		await bot.handleUpdate(startUpdate(PAYING));
+
+		expect(rateKeys).toEqual([String(PAYING)]);
+	});
+
+	it("silently drops updates from a rate-limited user, owners included", async () => {
+		const { bot, sent } = await setup({ allowRate: false });
+
+		await bot.handleUpdate(startUpdate(OWNER));
+
+		expect(sent).toHaveLength(0);
+	});
+});
+
+describe("bot error boundary", () => {
+	it("logs a failing handler with the update id and keeps running", async () => {
+		const { bot, logger, sent } = await setup({
+			handlers: [
+				boomWith(() => {
+					throw new Error("kaput");
+				}),
+			],
+		});
+		await bot.handleUpdate(boomUpdate(42));
+		await bot.handleUpdate(startUpdate(OWNER, 43));
+
+		expect(logger.error).toHaveBeenCalledWith("Update handling failed", {
+			updateId: 42,
+			error: "Error: kaput",
+		});
+		expect(sent).toHaveLength(1);
+	});
+
+	it("logs a thrown value that is not an Error", async () => {
+		const { bot, logger } = await setup({
+			handlers: [boomWith(() => Promise.reject("plain"))],
+		});
+
+		await bot.handleUpdate(boomUpdate(7));
+
+		expect(logger.error).toHaveBeenCalledWith("Update handling failed", {
+			updateId: 7,
+			error: "plain",
+		});
+	});
+});

@@ -1,5 +1,6 @@
+import { Bot } from "grammy";
 import request from "supertest";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bootstrap } from "../src/bootstrap.js";
 
 const validEnv = {
@@ -21,6 +22,11 @@ const stdoutLines = (spy: {
 	spy.mock.calls
 		.flatMap(([chunk]) => String(chunk).split("\n"))
 		.filter(Boolean);
+
+beforeEach(() => {
+	vi.spyOn(Bot.prototype, "start").mockReturnValue(new Promise(() => {}));
+	vi.spyOn(Bot.prototype, "stop").mockResolvedValue();
+});
 
 afterEach(() => {
 	vi.unstubAllEnvs();
