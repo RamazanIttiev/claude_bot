@@ -142,4 +142,44 @@ describe("weekly request quota", () => {
 			WEEKLY_LIMIT,
 		);
 	});
+
+	describe("reading usage", () => {
+		it("reports zero used and the reset date when the user has no row yet", async () => {
+			const result = await quota().usage({ userId: 1, now: WEDNESDAY });
+
+			expect(result).toEqual({
+				used: 0,
+				limit: WEEKLY_LIMIT,
+				resetsAt: NEXT_MONDAY,
+			});
+		});
+
+		it("reports the count of this week without consuming a request", async () => {
+			const requests = quota();
+			await requests.tryConsume({ userId: 1, now: WEDNESDAY });
+			await requests.tryConsume({ userId: 1, now: WEDNESDAY });
+
+			const first = await requests.usage({ userId: 1, now: WEDNESDAY });
+			const second = await requests.usage({ userId: 1, now: WEDNESDAY });
+			const next = await requests.tryConsume({ userId: 1, now: WEDNESDAY });
+
+			expect(first).toEqual({
+				used: 2,
+				limit: WEEKLY_LIMIT,
+				resetsAt: NEXT_MONDAY,
+			});
+			expect(second).toEqual(first);
+			expect(next).toMatchObject({ used: 3 });
+		});
+
+		it("ignores the count of a previous week and other users", async () => {
+			const requests = quota();
+			await requests.tryConsume({ userId: 1, now: WEDNESDAY });
+			await requests.tryConsume({ userId: 2, now: NEXT_MONDAY });
+
+			const result = await requests.usage({ userId: 1, now: NEXT_MONDAY });
+
+			expect(result).toMatchObject({ used: 0 });
+		});
+	});
 });

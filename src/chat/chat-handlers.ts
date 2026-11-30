@@ -18,6 +18,19 @@ export const limitReachedMessage = ({
 }): string =>
 	`You have used all ${limit} requests for this week. The limit resets on ${resetsAt.toISOString().slice(0, 10)} at 00:00 UTC.`;
 
+export const UNLIMITED_MESSAGE = "You have unlimited requests.";
+
+export const usageMessage = ({
+	used,
+	limit,
+	resetsAt,
+}: {
+	readonly used: number;
+	readonly limit: number;
+	readonly resetsAt: Date;
+}): string =>
+	`Weekly Requests: ${used}/${limit}\nResets on ${resetsAt.toISOString().slice(0, 10)} at 00:00 UTC.`;
+
 const textOf = (result: ReplyResult): string => {
 	if (result.kind === "too_long") return tooLongMessage(result.maxChars);
 	if (result.kind === "limit_reached") return limitReachedMessage(result);
@@ -37,6 +50,13 @@ export const createChatHandlers = ({
 	texts.command("clear", async (ctx) => {
 		await chat.clear(ctx.from.id);
 		await ctx.reply(CLEARED_MESSAGE);
+	});
+
+	texts.command("usage", async (ctx) => {
+		const result = await chat.usage(ctx.from.id);
+		await ctx.reply(
+			result.kind === "unlimited" ? UNLIMITED_MESSAGE : usageMessage(result),
+		);
 	});
 
 	texts.use(async (ctx) => {

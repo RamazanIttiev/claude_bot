@@ -8,8 +8,14 @@ import {
 	LOADING_MESSAGE,
 	limitReachedMessage,
 	tooLongMessage,
+	UNLIMITED_MESSAGE,
+	usageMessage,
 } from "../../src/chat/chat-handlers.js";
-import type { ChatService, ReplyResult } from "../../src/chat/chat-service.js";
+import type {
+	ChatService,
+	ReplyResult,
+	UsageResult,
+} from "../../src/chat/chat-service.js";
 
 const botInfo: BotInfo = {
 	id: 99,
@@ -65,7 +71,14 @@ const setup = ({
 	result = { kind: "reply", text: "hello", usage },
 	failing = new Set<string>(),
 	replyError,
+	usageResult = {
+		kind: "quota",
+		used: 1,
+		limit: 50,
+		resetsAt: new Date("2026-12-07T00:00:00Z"),
+	},
 }: {
+	readonly usageResult?: UsageResult;
 	readonly result?: ReplyResult;
 	readonly failing?: Failing;
 	readonly replyError?: Error;
@@ -76,6 +89,7 @@ const setup = ({
 			return result;
 		}),
 		clear: vi.fn(async () => {}),
+		usage: vi.fn(async () => usageResult),
 	};
 	const sent: { method: string; payload: Record<string, unknown> }[] = [];
 	const bot = new Bot<Context>("123:abc", { botInfo });
@@ -101,6 +115,50 @@ const setup = ({
 
 const methods = (sent: readonly { method: string }[]): string[] =>
 	sent.map((call) => call.method);
+
+describe("/usage", () => {
+	it("replies with the weekly counter and the reset date", async () => {
+		const { bot, chat, sent } = setup();
+
+		await bot.handleUpdate(textUpdate("/usage", 7));
+
+		expect(chat.usage).toHaveBeenCalledExactlyOnceWith(7);
+		expect(chat.reply).not.toHaveBeenCalled();
+		expect(sent).toEqual([
+			{
+				method: "sendMessage",
+				payload: expect.objectContaining({
+					chat_id: 7,
+					text: "Weekly Requests: 1/50\nResets on 2026-12-07 at 00:00 UTC.",
+				}),
+			},
+		]);
+	});
+
+	it("tells owners they are unlimited", async () => {
+		const { bot, sent } = setup({ usageResult: { kind: "unlimited" } });
+
+		await bot.handleUpdate(textUpdate("/usage", 7));
+
+		expect(UNLIMITED_MESSAGE).toBe("You have unlimited requests.");
+		expect(sent).toEqual([
+			{
+				method: "sendMessage",
+				payload: expect.objectContaining({ text: UNLIMITED_MESSAGE }),
+			},
+		]);
+	});
+
+	it("formats the counter with the reset date", () => {
+		expect(
+			usageMessage({
+				used: 50,
+				limit: 50,
+				resetsAt: new Date("2026-12-14T00:00:00Z"),
+			}),
+		).toBe("Weekly Requests: 50/50\nResets on 2026-12-14 at 00:00 UTC.");
+	});
+});
 
 describe("chat handlers", () => {
 	it("has user-facing texts for loading and failure", () => {
