@@ -10,7 +10,3 @@ graphify-out/
 .DS_Store
 prompt.txt
 .idea/
-
-# gemini-cli settings and credentials
-.gemini/
-gha-creds-*.json
