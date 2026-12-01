@@ -137,3 +137,16 @@ Touches payments: label `needs-human-review`. Builds on slices 1 and 2.
 - **Top-up message.** When a request is refused (`top_up_needed`: free allowance used and balance 0) the bot edits the loading message to the top-up text, then sends one invoice per pack (`sendInvoices`, the same function `/buy` uses). In a group chat it sends the "top up in a private chat" message instead of invoices. A refused request is not counted and calls no Claude.
 - **Stars in the UI.** The payment confirmation now reads `Thank you! Added 230 Stars. Your balance: 230.00 Stars.` using `formatStars` (`credits * 100 / creditsPerStar`, bigint, rounded down to hundredths so the user is never shown more than they have). Invoice title and price label are `<n> Stars`.
 - **Not done:** `/balance`, the new `/usage` text and the default `/terms` text (slice 4). `TERMS_TEXT` still says credits.
+
+## Pay per usage, slice 4: balance display and texts
+
+Non-payment slice (display only). Builds on slices 1 to 3.
+
+- **`/balance`** replies `Balance: 212.35 Stars`, with `Send /buy to top up.` added when the balance is 0. Owners (when `OWNERS_UNLIMITED=true`) get `You have unlimited requests.`
+- **`/usage`** replies `Free requests: 12/30 this week (resets on 2026-12-07 at 00:00 UTC)` and `Balance: 212.35 Stars`. Both commands call `ChatService.usage`, which now also returns the balance (read in parallel with the weekly counter); neither consumes a request or calls Claude.
+- **Stars, not credits.** The balance is shown in Stars through `formatStars` (`credits * 100 / creditsPerStar`, bigint, rounded down to hundredths so the user is never shown more than they have). Credits and tokens stay internal.
+- **`/start` list and default `/terms` text** now describe free requests plus a Stars balance instead of credit packs. `TERMS_TEXT` is still overridable. The terms text says Stars in the balance are non-transferable and not refunded automatically (Phase 1 has no refunds; `/paysupport` is manual).
+- **Mutation test follow-up:** the revert test of the `usage_log.tier` migration now also checks the column and its check constraint exist after re-applying, which kills a surviving mutant that emptied `up`.
+- **Dev database caveat (again):** Stryker mutates migration `down`/`up` while the revert test runs against the shared Postgres, which can leave it half reverted. After a Stryker run that includes `src/database/migrations`, reset the schema (`drop schema public cascade; create schema public;`) before running the tests.
+- **Not done:** the Mini App balance (Phase 2), refunds, resolving the Anthropic resale terms question above.
+- **Test database isolation.** Integration tests clear tables and revert migrations, which once wiped a real top-up from the dev database. They now use a separate `bot_test` database (`TEST_DATABASE_URL`, default `postgres://bot:bot@localhost:5433/bot_test`) and `tests/support/test-database.ts` throws unless its name ends in `_test`. One-time local setup: `docker compose exec postgres psql -U bot -d bot -c "create database bot_test"`. CI creates `bot_test` as its only database. This supersedes the shared-Postgres caveat above.

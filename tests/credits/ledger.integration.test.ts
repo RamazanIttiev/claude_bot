@@ -13,6 +13,7 @@ import {
 	seedBalance,
 	usageRows,
 } from "../support/db.js";
+import { testDatabaseUrl } from "../support/test-database.js";
 
 const usage = (overrides: Partial<Usage> = {}): Usage => ({
 	inputTokens: 10,
@@ -22,8 +23,7 @@ const usage = (overrides: Partial<Usage> = {}): Usage => ({
 	...overrides,
 });
 
-const TEST_DATABASE_URL =
-	process.env.TEST_DATABASE_URL ?? "postgres://bot:bot@localhost:5433/bot";
+const TEST_DATABASE_URL = testDatabaseUrl();
 
 let dataSource: DataSource;
 
@@ -397,5 +397,18 @@ describe("credit migrations", () => {
 
 		expect(await balances(dataSource)).toEqual([]);
 		expect(await paymentRows(dataSource)).toEqual([]);
+		const after = dataSource.createQueryRunner();
+		expect(await after.hasColumn("usage_log", "tier")).toBe(true);
+		await after.release();
+		await expect(
+			createPostgresLedger({ database: dataSource }).recordUsage({
+				userId: 1,
+				model: "m",
+				usage: usage(),
+				cost: 1n,
+				billable: false,
+				tier: "vip" as never,
+			}),
+		).rejects.toThrowError();
 	});
 });

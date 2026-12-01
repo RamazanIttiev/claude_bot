@@ -187,7 +187,11 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 					logger: new Logger("Bot"),
 					payments,
 					handlers: [
-						createChatHandlers({ chat, topUp: payments.sendInvoices }),
+						createChatHandlers({
+							chat,
+							topUp: payments.sendInvoices,
+							creditsPerStar: config.creditsPerStar,
+						}),
 					],
 				}),
 		},
