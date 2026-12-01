@@ -2,11 +2,12 @@ import { Bot } from "grammy";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bootstrap } from "../src/bootstrap.js";
+import { testDatabaseUrl } from "./support/test-database.js";
 
 const validEnv = {
 	TELEGRAM_BOT_TOKEN: "123:abc",
 	ANTHROPIC_API_KEY: "sk-test",
-	DATABASE_URL: "postgres://bot:bot@localhost:5433/bot",
+	DATABASE_URL: testDatabaseUrl(),
 	REDIS_URL: "redis://localhost:6379",
 	OWNER_TELEGRAM_IDS: "111",
 	PORT: "0",
