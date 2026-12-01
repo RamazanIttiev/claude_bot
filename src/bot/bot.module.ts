@@ -13,11 +13,8 @@ import {
 	type ChatService,
 	createChatService,
 } from "../chat/chat-service.js";
-import {
-	createInMemoryHistory,
-	HISTORY_STORE,
-	type HistoryStore,
-} from "../chat/history.js";
+import { HISTORY_STORE, type HistoryStore } from "../chat/history.js";
+import { createPostgresHistory } from "../chat/postgres-history.js";
 import {
 	CLAUDE_CLIENT,
 	type ClaudeClient,
@@ -112,7 +109,12 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 					prefix: RATE_LIMIT_KEY_PREFIX,
 				}),
 		},
-		{ provide: HISTORY_STORE, useFactory: createInMemoryHistory },
+		{
+			provide: HISTORY_STORE,
+			inject: [DATA_SOURCE],
+			useFactory: (dataSource: DataSource): HistoryStore =>
+				createPostgresHistory({ database: dataSource }),
+		},
 		{
 			provide: CLAUDE_CLIENT,
 			inject: [APP_CONFIG],

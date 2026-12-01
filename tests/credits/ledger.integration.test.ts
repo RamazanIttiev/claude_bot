@@ -383,6 +383,8 @@ describe("credit migrations", () => {
 	it("can be reverted and applied again", async () => {
 		const runner = dataSource.createQueryRunner();
 		await dataSource.undoLastMigration();
+		expect(await runner.hasTable("chat_messages")).toBe(false);
+		await dataSource.undoLastMigration();
 		expect(await runner.hasColumn("usage_log", "tier")).toBe(false);
 		await dataSource.undoLastMigration();
 		expect(await runner.hasTable("request_usage")).toBe(false);
@@ -399,6 +401,7 @@ describe("credit migrations", () => {
 		expect(await paymentRows(dataSource)).toEqual([]);
 		const after = dataSource.createQueryRunner();
 		expect(await after.hasColumn("usage_log", "tier")).toBe(true);
+		expect(await after.hasTable("chat_messages")).toBe(true);
 		await after.release();
 		await expect(
 			createPostgresLedger({ database: dataSource }).recordUsage({

@@ -4,6 +4,7 @@ import { CreateCreditsTables1796000000000 } from "./migrations/1796000000000-cre
 import { CreatePaymentsTable1796000000001 } from "./migrations/1796000000001-create-payments-table.js";
 import { CreateRequestUsageTable1796000000002 } from "./migrations/1796000000002-create-request-usage-table.js";
 import { AddUsageLogTier1796000000003 } from "./migrations/1796000000003-add-usage-log-tier.js";
+import { CreateChatMessagesTable1796000000004 } from "./migrations/1796000000004-create-chat-messages-table.js";
 
 export const createDataSource = ({
 	url,
@@ -23,5 +24,6 @@ export const createDataSource = ({
 			CreatePaymentsTable1796000000001,
 			CreateRequestUsageTable1796000000002,
 			AddUsageLogTier1796000000003,
+			CreateChatMessagesTable1796000000004,
 		],
 	});
