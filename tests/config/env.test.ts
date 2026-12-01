@@ -160,8 +160,8 @@ describe("parseEnv", () => {
 	it("reads the chat settings from the environment", () => {
 		const config = parseEnv({
 			...validEnv,
-			PAID_MODEL: "paid-model",
-			FREE_MODEL: "free-model",
+			PAID_MODEL: "claude-haiku-5-5",
+			FREE_MODEL: "claude-sonnet-5-5",
 			FREE_HISTORY_MAX_MESSAGES: "2",
 			CLAUDE_MAX_OUTPUT_TOKENS: "500",
 			MAX_INPUT_CHARS: "100",
@@ -169,8 +169,8 @@ describe("parseEnv", () => {
 			SYSTEM_PROMPT: "Be brief.",
 		});
 
-		expect(config.paidModel).toBe("paid-model");
-		expect(config.freeModel).toBe("free-model");
+		expect(config.paidModel).toBe("claude-haiku-5-5");
+		expect(config.freeModel).toBe("claude-sonnet-5-5");
 		expect(config.freeHistoryMaxMessages).toBe(2);
 		expect(config.maxOutputTokens).toBe(500);
 		expect(config.maxInputChars).toBe(100);
@@ -195,67 +195,42 @@ describe("parseEnv", () => {
 		);
 	});
 
-	it("defaults to the Sonnet 5.5 and Haiku 5.5 list prices with a 200 percent top-up margin", () => {
+	it("prices the default models at their fixed credit rates", () => {
 		const config = parseEnv(validEnv);
 
 		expect(config.paidRates).toEqual({
-			inputPerMillion: 2_000_000,
-			outputPerMillion: 10_000_000,
-			cacheWritePerMillion: 2_500_000,
-			cacheReadPerMillion: 100_000,
+			inputPerMillion: 20_000,
+			outputPerMillion: 100_000,
+			cacheWritePerMillion: 25_000,
+			cacheReadPerMillion: 1_000,
 		});
 		expect(config.freeRates).toEqual({
-			inputPerMillion: 100_000,
-			outputPerMillion: 500_000,
-			cacheWritePerMillion: 125_000,
-			cacheReadPerMillion: 10_000,
+			inputPerMillion: 1_000,
+			outputPerMillion: 5_000,
+			cacheWritePerMillion: 1_250,
+			cacheReadPerMillion: 100,
 		});
-		expect(config.marginPercent).toBe(200);
 	});
 
-	it("reads both models' rates and the margin from the environment, allowing zero", () => {
+	it("takes each tier's rates from the model configured for it", () => {
 		const config = parseEnv({
 			...validEnv,
-			PAID_PRICE_INPUT_CREDITS_PER_MTOK: "11",
-			PAID_PRICE_OUTPUT_CREDITS_PER_MTOK: "22",
-			PAID_PRICE_CACHE_WRITE_CREDITS_PER_MTOK: "33",
-			PAID_PRICE_CACHE_READ_CREDITS_PER_MTOK: "0",
-			FREE_PRICE_INPUT_CREDITS_PER_MTOK: "44",
-			FREE_PRICE_OUTPUT_CREDITS_PER_MTOK: "55",
-			FREE_PRICE_CACHE_WRITE_CREDITS_PER_MTOK: "66",
-			FREE_PRICE_CACHE_READ_CREDITS_PER_MTOK: "77",
-			MARGIN_PERCENT: "0",
+			PAID_MODEL: "claude-haiku-5-5",
+			FREE_MODEL: "claude-sonnet-5-5",
 		});
 
-		expect(config.paidRates).toEqual({
-			inputPerMillion: 11,
-			outputPerMillion: 22,
-			cacheWritePerMillion: 33,
-			cacheReadPerMillion: 0,
-		});
-		expect(config.freeRates).toEqual({
-			inputPerMillion: 44,
-			outputPerMillion: 55,
-			cacheWritePerMillion: 66,
-			cacheReadPerMillion: 77,
-		});
-		expect(config.marginPercent).toBe(0);
+		expect(config.paidRates.inputPerMillion).toBe(1_000);
+		expect(config.freeRates.inputPerMillion).toBe(20_000);
 	});
 
-	it.each(
-		["PAID_PRICE", "FREE_PRICE"]
-			.flatMap((prefix) =>
-				["INPUT", "OUTPUT", "CACHE_WRITE", "CACHE_READ"].map(
-					(kind) => `${prefix}_${kind}_CREDITS_PER_MTOK`,
-				),
-			)
-			.concat("MARGIN_PERCENT"),
-	)("rejects a negative or fractional %s", (name) => {
-		expect(() => parseEnv({ ...validEnv, [name]: "-1" })).toThrowError(name);
-		expect(() => parseEnv({ ...validEnv, [name]: "1.5" })).toThrowError(name);
-		expect(() => parseEnv({ ...validEnv, [name]: "1e3" })).toThrowError(name);
-		expect(() => parseEnv({ ...validEnv, [name]: "0x10" })).toThrowError(name);
-	});
+	it.each(["PAID_MODEL", "FREE_MODEL"])(
+		"refuses to start when %s has no credit rates",
+		(name) => {
+			expect(() =>
+				parseEnv({ ...validEnv, [name]: "claude-unknown" }),
+			).toThrowError(new RegExp(`${name}: no credit rates for this model`));
+		},
+	);
 
 	it("defaults the rate limit to 10 messages per 60 seconds", () => {
 		const config = parseEnv(validEnv);
@@ -273,36 +248,43 @@ describe("parseEnv", () => {
 		expect(config.rateLimit).toEqual({ limit: 3, windowMs: 5000 });
 	});
 
-	it("derives credits per Star from the Star value and the margin", () => {
-		expect(parseEnv(validEnv).creditsPerStar).toBe(4_333);
+	it("prices packs from the credits per Star in the environment", () => {
 		expect(
 			parseEnv({
 				...validEnv,
-				STAR_VALUE_MICRO_USD: "20000",
-				MARGIN_PERCENT: "100",
-			}).creditsPerStar,
-		).toBe(10_000);
+				CREDITS_PER_STAR: "50",
+				CREDITS_PACKS: "5000",
+			}).packs,
+		).toEqual([{ stars: 100, credits: 5_000n }]);
 	});
 
-	it("defaults to top-ups of 230, 770 and 1900 Stars, priced with the margin", () => {
+	it.each(["", "0", "-1", "1.5", "abc", "9007199254740992"])(
+		"rejects CREDITS_PER_STAR %j",
+		(value) => {
+			expect(() =>
+				parseEnv({ ...validEnv, CREDITS_PER_STAR: value }),
+			).toThrowError(/CREDITS_PER_STAR/);
+		},
+	);
+
+	it("defaults to packs of 5,000, 10,000 and 25,000 credits with nice Star prices", () => {
 		expect(parseEnv(validEnv).packs).toEqual([
-			{ stars: 230, credits: 996_590n },
-			{ stars: 770, credits: 3_336_410n },
-			{ stars: 1_900, credits: 8_232_700n },
+			{ stars: 120, credits: 5_000n },
+			{ stars: 230, credits: 10_000n },
+			{ stars: 580, credits: 25_000n },
 		]);
 	});
 
-	it("reads top-ups as Star amounts and gives each stars x creditsPerStar credits", () => {
+	it("reads packs as credit amounts and prices them from credits per Star", () => {
 		const config = parseEnv({
 			...validEnv,
-			STARS_PACKS: "50, 500",
-			STAR_VALUE_MICRO_USD: "12000",
-			MARGIN_PERCENT: "100",
+			CREDITS_PACKS: "1000, 2000",
+			CREDITS_PER_STAR: "10",
 		});
 
 		expect(config.packs).toEqual([
-			{ stars: 50, credits: 300_000n },
-			{ stars: 500, credits: 3_000_000n },
+			{ stars: 100, credits: 1_000n },
+			{ stars: 200, credits: 2_000n },
 		]);
 	});
 
@@ -317,64 +299,54 @@ describe("parseEnv", () => {
 		"100,100",
 		"100:5000",
 		"abc",
-	])("rejects STARS_PACKS %j", (value) => {
-		expect(() => parseEnv({ ...validEnv, STARS_PACKS: value })).toThrowError(
-			/STARS_PACKS/,
+		"9007199254740992",
+	])("rejects CREDITS_PACKS %j", (value) => {
+		expect(() => parseEnv({ ...validEnv, CREDITS_PACKS: value })).toThrowError(
+			/CREDITS_PACKS/,
 		);
 	});
 
-	it("names the problem when a top-up amount appears twice", () => {
+	it("names the problem when a pack amount appears twice", () => {
 		expect(() =>
-			parseEnv({ ...validEnv, STARS_PACKS: "100,100" }),
-		).toThrowError(/STARS_PACKS: duplicate Stars price/);
+			parseEnv({ ...validEnv, CREDITS_PACKS: "100,100" }),
+		).toThrowError(/CREDITS_PACKS: duplicate credits amount/);
 	});
 
-	it("rejects a top-up above what Telegram and the database can hold", () => {
-		expect(() =>
-			parseEnv({ ...validEnv, STARS_PACKS: "2147483648" }),
-		).toThrowError(/STARS_PACKS/);
-	});
-
-	it("accepts the largest top-up Telegram allows", () => {
-		expect(
-			parseEnv({ ...validEnv, STARS_PACKS: "2147483647" }).packs[0]?.stars,
-		).toBe(2_147_483_647);
-	});
-
-	it.each(["0", "-1", "1.5", "abc"])(
-		"rejects STAR_VALUE_MICRO_USD %s",
-		(value) => {
-			expect(() =>
-				parseEnv({ ...validEnv, STAR_VALUE_MICRO_USD: value }),
-			).toThrowError(/STAR_VALUE_MICRO_USD/);
-		},
-	);
-
-	it("rejects a margin so large that a Star would give less than one credit", () => {
+	it("rejects a pack whose Star price is above what Telegram and the database can hold", () => {
 		expect(() =>
 			parseEnv({
 				...validEnv,
-				STAR_VALUE_MICRO_USD: "1",
-				MARGIN_PERCENT: "200",
+				CREDITS_PER_STAR: "1",
+				CREDITS_PACKS: "2200000000",
 			}),
-		).toThrowError(/MARGIN_PERCENT: leaves less than one credit per Star/);
+		).toThrowError(/CREDITS_PACKS: Star price too large/);
 	});
 
-	it("accepts a margin that leaves exactly one credit per Star", () => {
+	it("accepts the largest pack Telegram allows", () => {
 		expect(
 			parseEnv({
 				...validEnv,
-				STAR_VALUE_MICRO_USD: "3",
-				MARGIN_PERCENT: "200",
-			}).creditsPerStar,
-		).toBe(1);
+				CREDITS_PER_STAR: "1",
+				CREDITS_PACKS: "2147483647",
+			}).packs[0]?.stars,
+		).toBe(2_100_000_000);
+	});
+
+	it("accepts the largest credit amount a bigint-safe number holds", () => {
+		expect(
+			parseEnv({
+				...validEnv,
+				CREDITS_PER_STAR: "9007199254740991",
+				CREDITS_PACKS: "9007199254740991",
+			}).packs[0]?.credits,
+		).toBe(9_007_199_254_740_991n);
 	});
 
 	it("has placeholder support and terms texts that the owner can override", () => {
 		const defaults = parseEnv(validEnv);
 		expect(defaults.paySupportText).toMatch(/./);
 		expect(defaults.termsText).toBe(
-			"Every week you get some free requests. After that, answers are paid from a balance that you top up with Telegram Stars, and each answer costs what it really costs to produce, so short answers cost little. Stars in your balance are non-transferable and are not refunded automatically. Send /paysupport for payment problems.",
+			"Every week you get some free requests. After that, answers are paid from a balance that you top up with Telegram Stars, and each answer costs what it really costs to produce, so short answers cost little. Credits in your balance are non-transferable and are not refunded automatically. Send /paysupport for payment problems.",
 		);
 
 		const custom = parseEnv({

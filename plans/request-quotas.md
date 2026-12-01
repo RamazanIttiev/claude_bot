@@ -2,6 +2,8 @@
 
 Status: DRAFT v2, waiting for the owner's approval. Replaces the earlier "Free weekly / Premium pass" plan. The Premium pass (PR 17) is dropped. Mini App work stays in Phase 2: the balance is shown in the bot only.
 
+> **Update 2026-12-01:** the price, margin and pack variables below (`*_PRICE_*`, `MARGIN_PERCENT`, `STAR_VALUE_MICRO_USD`, `STARS_PACKS`) and the "Balance in Stars" display are superseded: token prices are fixed in code, 1 credit = $0.0001, the margin lives in `CREDITS_PER_STAR`, packs are `CREDITS_PACKS` and the balance is shown in credits. See `NOTES.md`, "Credits unit switch".
+
 ## Behaviour
 
 1. **Free allowance.** Every user gets `FREE_WEEKLY_REQUESTS` (default 30) requests per week on `FREE_MODEL` (Claude Haiku). The week resets Monday 00:00 UTC. A free request costs the user nothing. It is still logged with its real token cost for our own tracking.

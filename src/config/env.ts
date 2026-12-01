@@ -1,7 +1,9 @@
 import { z } from "zod";
 import type { ClaudeAuth } from "../claude/create-messages.js";
-import type { Rates } from "../credits/pricing.js";
-import { creditsPerStar } from "../credits/stars.js";
+import { buildPacks, type Pack } from "../credits/packs.js";
+import { creditRatesFor, type Rates } from "../credits/pricing.js";
+
+export type { Pack };
 
 const ownerIds = z
 	.string()
@@ -25,31 +27,23 @@ const positiveInt = (fallback: number) =>
 		.pipe(z.number().int().positive())
 		.default(fallback);
 
-const nonNegativeInt = (fallback: number) =>
-	z
-		.string()
-		.regex(/^\d+$/)
-		.transform(Number)
-		.pipe(z.number().int().nonnegative())
-		.default(fallback);
-
 const MAX_STARS = 2_147_483_647;
-const MAX_STAR_VALUE_MICRO_USD = 1_000_000_000;
-
-export type Pack = { readonly stars: number; readonly credits: bigint };
 
 const digits = z.string().regex(/^\d+$/);
 
-const stars = digits
+const credits = digits
 	.transform(Number)
-	.pipe(z.number().int().positive().max(MAX_STARS));
+	.pipe(z.number().int().positive().max(Number.MAX_SAFE_INTEGER));
 
-const packs = z
+const creditsPacks = z
 	.string()
 	.transform((value) => value.split(",").map((entry) => entry.trim()))
-	.pipe(z.array(stars).min(1))
-	.refine((list) => new Set(list).size === list.length, "duplicate Stars price")
-	.default([230, 770, 1_900]);
+	.pipe(z.array(credits).min(1))
+	.refine(
+		(list) => new Set(list).size === list.length,
+		"duplicate credits amount",
+	)
+	.default([5_000, 10_000, 25_000]);
 
 const envSchema = z
 	.object({
@@ -70,24 +64,12 @@ const envSchema = z
 		MAX_INPUT_CHARS: positiveInt(4000),
 		HISTORY_MAX_MESSAGES: positiveInt(20),
 		FREE_HISTORY_MAX_MESSAGES: positiveInt(3),
-		PAID_PRICE_INPUT_CREDITS_PER_MTOK: nonNegativeInt(2_000_000),
-		PAID_PRICE_OUTPUT_CREDITS_PER_MTOK: nonNegativeInt(10_000_000),
-		PAID_PRICE_CACHE_WRITE_CREDITS_PER_MTOK: nonNegativeInt(2_500_000),
-		PAID_PRICE_CACHE_READ_CREDITS_PER_MTOK: nonNegativeInt(100_000),
-		FREE_PRICE_INPUT_CREDITS_PER_MTOK: nonNegativeInt(100_000),
-		FREE_PRICE_OUTPUT_CREDITS_PER_MTOK: nonNegativeInt(500_000),
-		FREE_PRICE_CACHE_WRITE_CREDITS_PER_MTOK: nonNegativeInt(125_000),
-		FREE_PRICE_CACHE_READ_CREDITS_PER_MTOK: nonNegativeInt(10_000),
-		MARGIN_PERCENT: nonNegativeInt(200),
 		FREE_WEEKLY_REQUESTS: positiveInt(30),
 		RATE_LIMIT_MESSAGES: positiveInt(10),
 		RATE_LIMIT_WINDOW_SECONDS: positiveInt(60),
 		TELEGRAM_ENVIRONMENT: z.enum(["prod", "test"]).default("prod"),
-		STARS_PACKS: packs,
-		STAR_VALUE_MICRO_USD: digits
-			.transform(Number)
-			.pipe(z.number().int().positive().max(MAX_STAR_VALUE_MICRO_USD))
-			.default(13_000),
+		CREDITS_PER_STAR: credits.default(43),
+		CREDITS_PACKS: creditsPacks,
 		PAYSUPPORT_TEXT: z
 			.string()
 			.min(1)
@@ -98,7 +80,7 @@ const envSchema = z
 			.string()
 			.min(1)
 			.default(
-				"Every week you get some free requests. After that, answers are paid from a balance that you top up with Telegram Stars, and each answer costs what it really costs to produce, so short answers cost little. Stars in your balance are non-transferable and are not refunded automatically. Send /paysupport for payment problems.",
+				"Every week you get some free requests. After that, answers are paid from a balance that you top up with Telegram Stars, and each answer costs what it really costs to produce, so short answers cost little. Credits in your balance are non-transferable and are not refunded automatically. Send /paysupport for payment problems.",
 			),
 		SYSTEM_PROMPT: z
 			.string()
@@ -107,19 +89,33 @@ const envSchema = z
 				"You are a helpful assistant. Answer in plain text without markdown.",
 			),
 	})
-	.superRefine((data, context) => {
-		if (!Number.isInteger(data.STAR_VALUE_MICRO_USD)) return;
-		if (!Number.isInteger(data.MARGIN_PERCENT)) return;
-		const rate = creditsPerStar({
-			starValueMicroUsd: data.STAR_VALUE_MICRO_USD,
-			marginPercent: data.MARGIN_PERCENT,
+	.transform((data, context) => {
+		const paidRates = creditRatesFor({ model: data.PAID_MODEL });
+		const freeRates = creditRatesFor({ model: data.FREE_MODEL });
+		const packs = buildPacks({
+			creditsPacks: data.CREDITS_PACKS,
+			creditsPerStar: data.CREDITS_PER_STAR,
 		});
-		if (rate < 1)
+		if (!paidRates)
 			context.addIssue({
 				code: "custom",
-				path: ["MARGIN_PERCENT"],
-				message: "leaves less than one credit per Star",
+				path: ["PAID_MODEL"],
+				message: "no credit rates for this model",
 			});
+		if (!freeRates)
+			context.addIssue({
+				code: "custom",
+				path: ["FREE_MODEL"],
+				message: "no credit rates for this model",
+			});
+		if (packs.some((pack) => pack.stars > MAX_STARS))
+			context.addIssue({
+				code: "custom",
+				path: ["CREDITS_PACKS"],
+				message: "Star price too large",
+			});
+		if (!paidRates || !freeRates) return z.NEVER;
+		return { ...data, paidRates, freeRates, packs };
 	});
 
 export type AppConfig = {
@@ -139,10 +135,8 @@ export type AppConfig = {
 	readonly systemPrompt: string;
 	readonly paidRates: Rates;
 	readonly freeRates: Rates;
-	readonly marginPercent: number;
 	readonly telegramEnvironment: "prod" | "test";
 	readonly packs: readonly Pack[];
-	readonly creditsPerStar: number;
 	readonly paySupportText: string;
 	readonly termsText: string;
 	readonly freeWeeklyRequests: number;
@@ -170,10 +164,6 @@ export const parseEnv = (
 		);
 		throw invalid(problems);
 	}
-	const rate = creditsPerStar({
-		starValueMicroUsd: result.data.STAR_VALUE_MICRO_USD,
-		marginPercent: result.data.MARGIN_PERCENT,
-	});
 	return {
 		port: result.data.PORT,
 		telegramBotToken: result.data.TELEGRAM_BOT_TOKEN,
@@ -189,27 +179,10 @@ export const parseEnv = (
 		historyMaxMessages: result.data.HISTORY_MAX_MESSAGES,
 		freeHistoryMaxMessages: result.data.FREE_HISTORY_MAX_MESSAGES,
 		systemPrompt: result.data.SYSTEM_PROMPT,
-		paidRates: {
-			inputPerMillion: result.data.PAID_PRICE_INPUT_CREDITS_PER_MTOK,
-			outputPerMillion: result.data.PAID_PRICE_OUTPUT_CREDITS_PER_MTOK,
-			cacheWritePerMillion: result.data.PAID_PRICE_CACHE_WRITE_CREDITS_PER_MTOK,
-			cacheReadPerMillion: result.data.PAID_PRICE_CACHE_READ_CREDITS_PER_MTOK,
-		},
-		freeRates: {
-			inputPerMillion: result.data.FREE_PRICE_INPUT_CREDITS_PER_MTOK,
-			outputPerMillion: result.data.FREE_PRICE_OUTPUT_CREDITS_PER_MTOK,
-			cacheWritePerMillion: result.data.FREE_PRICE_CACHE_WRITE_CREDITS_PER_MTOK,
-			cacheReadPerMillion: result.data.FREE_PRICE_CACHE_READ_CREDITS_PER_MTOK,
-		},
-		marginPercent: result.data.MARGIN_PERCENT,
+		paidRates: result.data.paidRates,
+		freeRates: result.data.freeRates,
 		telegramEnvironment: result.data.TELEGRAM_ENVIRONMENT,
-		packs: result.data.STARS_PACKS.map(
-			(count): Pack => ({
-				stars: count,
-				credits: BigInt(count) * BigInt(rate),
-			}),
-		),
-		creditsPerStar: rate,
+		packs: result.data.packs,
 		paySupportText: result.data.PAYSUPPORT_TEXT,
 		termsText: result.data.TERMS_TEXT,
 		freeWeeklyRequests: result.data.FREE_WEEKLY_REQUESTS,

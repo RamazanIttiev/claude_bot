@@ -52,10 +52,8 @@ const config: AppConfig = {
 		cacheWritePerMillion: 0,
 		cacheReadPerMillion: 0,
 	},
-	marginPercent: 200,
 	telegramEnvironment: "prod",
 	packs: [{ stars: 100, credits: 1_000_000n }],
-	creditsPerStar: 10_000,
 	paySupportText: "support",
 	termsText: "terms",
 	freeWeeklyRequests: 2,
@@ -238,8 +236,8 @@ describe("BotModule", () => {
 				method: "sendInvoice",
 				payload: {
 					currency: "XTR",
-					payload: "pack:100",
-					prices: [{ label: "100 Stars", amount: 100 }],
+					payload: "pack:1000000",
+					prices: [{ label: "1,000,000 credits", amount: 100 }],
 				},
 			});
 			await moduleRef.close();
@@ -346,7 +344,7 @@ describe("BotModule", () => {
 					successful_payment: {
 						currency: "XTR",
 						total_amount: 100,
-						invoice_payload: "pack:100",
+						invoice_payload: "pack:1000000",
 						telegram_payment_charge_id: "charge-e2e",
 						provider_payment_charge_id: "",
 					},
@@ -371,7 +369,7 @@ describe("BotModule", () => {
 					from: { id: 4, is_bot: false, first_name: "U" },
 					currency: "XTR",
 					total_amount: 100,
-					invoice_payload: "pack:100",
+					invoice_payload: "pack:1000000",
 				},
 			});
 			await update(payment);

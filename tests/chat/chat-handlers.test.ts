@@ -116,7 +116,7 @@ const setup = ({
 	const topUp = vi.fn(async (_ctx: Context) => {
 		if (topUpError) throw topUpError;
 	});
-	bot.use(createChatHandlers({ chat, topUp, creditsPerStar: 10_000 }));
+	bot.use(createChatHandlers({ chat, topUp }));
 	return { bot, chat, sent, topUp };
 };
 
@@ -124,7 +124,7 @@ const methods = (sent: readonly { method: string }[]): string[] =>
 	sent.map((call) => call.method);
 
 describe("/usage", () => {
-	it("replies with the free requests, the reset date and the balance in Stars", async () => {
+	it("replies with the free requests, the reset date and the balance in credits", async () => {
 		const { bot, chat, sent } = setup();
 
 		await bot.handleUpdate(textUpdate("/usage", 7));
@@ -136,7 +136,7 @@ describe("/usage", () => {
 				method: "sendMessage",
 				payload: expect.objectContaining({
 					chat_id: 7,
-					text: "Free requests: 1/50 this week (resets on 2026-12-07 at 00:00 UTC)\nBalance: 100.00 Stars",
+					text: "Free requests: 1/50 this week (resets on 2026-12-07 at 00:00 UTC)\nBalance: 1,000,000 credits",
 				}),
 			},
 		]);
@@ -163,16 +163,15 @@ describe("/usage", () => {
 				limit: 50,
 				resetsAt: new Date("2026-12-14T00:00:00Z"),
 				balance: 123_456n,
-				creditsPerStar: 4_333,
 			}),
 		).toBe(
-			"Free requests: 50/50 this week (resets on 2026-12-14 at 00:00 UTC)\nBalance: 28.49 Stars",
+			"Free requests: 50/50 this week (resets on 2026-12-14 at 00:00 UTC)\nBalance: 123,456 credits",
 		);
 	});
 });
 
 describe("/balance", () => {
-	it("replies with the balance in Stars", async () => {
+	it("replies with the balance in credits", async () => {
 		const { bot, chat, sent } = setup();
 
 		await bot.handleUpdate(textUpdate("/balance", 7));
@@ -183,7 +182,7 @@ describe("/balance", () => {
 				method: "sendMessage",
 				payload: expect.objectContaining({
 					chat_id: 7,
-					text: "Balance: 100.00 Stars",
+					text: "Balance: 1,000,000 credits",
 				}),
 			},
 		]);
@@ -203,7 +202,7 @@ describe("/balance", () => {
 		await bot.handleUpdate(textUpdate("/balance", 7));
 
 		expect(sent[0]?.payload.text).toBe(
-			"Balance: 0.00 Stars\nSend /buy to top up.",
+			"Balance: 0 credits\nSend /buy to top up.",
 		);
 	});
 
@@ -216,9 +215,7 @@ describe("/balance", () => {
 	});
 
 	it("formats the balance without a hint when there is some", () => {
-		expect(balanceMessage({ balance: 4_333n, creditsPerStar: 4_333 })).toBe(
-			"Balance: 1.00 Stars",
-		);
+		expect(balanceMessage({ balance: 4_333n })).toBe("Balance: 4,333 credits");
 	});
 });
 
