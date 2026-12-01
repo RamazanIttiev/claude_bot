@@ -35,10 +35,9 @@ const botInfo: BotInfo = {
 	allows_users_to_create_topics: false,
 };
 
-const CREDITS_PER_STAR = 10_000;
 const PACKS = [
-	{ stars: 100, credits: 1_000_000n },
-	{ stars: 500, credits: 5_000_000n },
+	{ stars: 100, credits: 5_000n },
+	{ stars: 500, credits: 25_000n },
 ] as const;
 
 const commandUpdate = (
@@ -62,7 +61,7 @@ const commandUpdate = (
 const preCheckoutUpdate = ({
 	currency = "XTR",
 	total_amount = 100,
-	invoice_payload = invoicePayload(100),
+	invoice_payload = invoicePayload(5_000n),
 }: {
 	currency?: string;
 	total_amount?: number;
@@ -81,7 +80,7 @@ const preCheckoutUpdate = ({
 const paymentUpdate = ({
 	currency = "XTR",
 	total_amount = 100,
-	invoice_payload = invoicePayload(100),
+	invoice_payload = invoicePayload(5_000n),
 	telegram_payment_charge_id = "charge-1",
 }: {
 	currency?: string;
@@ -132,7 +131,6 @@ const setup = ({
 	});
 	const handlers = createPaymentHandlers({
 		packs: PACKS,
-		creditsPerStar: CREDITS_PER_STAR,
 		ledger,
 		logger,
 		paySupportText: "support text",
@@ -155,17 +153,17 @@ describe("/buy", () => {
 		]);
 		expect(sent[0]?.payload).toEqual({
 			chat_id: 7,
-			title: "100 Stars",
+			title: "5,000 credits",
 			description:
-				"Top up 100 Stars of balance. Each answer spends its real cost from it.",
-			payload: "pack:100",
+				"Top up 5,000 credits of balance. Each answer spends its real cost from it.",
+			payload: "pack:5000",
 			provider_token: "",
 			currency: "XTR",
-			prices: [{ label: "100 Stars", amount: 100 }],
+			prices: [{ label: "5,000 credits", amount: 100 }],
 		});
 		expect(sent[1]?.payload).toMatchObject({
-			payload: "pack:500",
-			prices: [{ label: "500 Stars", amount: 500 }],
+			payload: "pack:25000",
+			prices: [{ label: "25,000 credits", amount: 500 }],
 		});
 	});
 
@@ -246,6 +244,12 @@ describe("payment messages", () => {
 		);
 	});
 
+	it("keeps the rejected-payment text stable and pointing to /paysupport", () => {
+		expect(REJECTED_PAYMENT_MESSAGE).toBe(
+			"Your payment was received but does not match any credit pack, so no credits were added. Please contact support with /paysupport.",
+		);
+	});
+
 	it("tells users to top up in a private chat", () => {
 		expect(PRIVATE_ONLY_MESSAGE).toBe(
 			"Please top up in a private chat with me.",
@@ -260,14 +264,10 @@ describe("payment messages", () => {
 });
 
 describe("credited message", () => {
-	it("tells the user the Stars they added and their balance in Stars", () => {
-		expect(
-			creditedMessage({
-				stars: 230,
-				balance: 996_590n + 2_167n,
-				creditsPerStar: 4_333,
-			}),
-		).toBe("Thank you! Added 230 Stars. Your balance: 230.50 Stars.");
+	it("tells the user the credits they added and their new balance", () => {
+		expect(creditedMessage({ credits: 5_000n, balance: 12_345n })).toBe(
+			"Thank you! Added 5,000 credits. Your balance: 12,345 credits.",
+		);
 	});
 });
 
@@ -281,8 +281,8 @@ describe("successful payment", () => {
 			userId: 7,
 			chargeId: "charge-1",
 			stars: 100,
-			credits: 1_000_000n,
-			payload: "pack:100",
+			credits: 5_000n,
+			payload: "pack:5000",
 		});
 		expect(sent).toEqual([
 			{
@@ -290,9 +290,8 @@ describe("successful payment", () => {
 				payload: expect.objectContaining({
 					chat_id: 7,
 					text: creditedMessage({
-						stars: 100,
+						credits: 5_000n,
 						balance: 1_000_000n,
-						creditsPerStar: CREDITS_PER_STAR,
 					}),
 				}),
 			},
@@ -305,12 +304,12 @@ describe("successful payment", () => {
 		await bot.handleUpdate(
 			paymentUpdate({
 				total_amount: 500,
-				invoice_payload: invoicePayload(500),
+				invoice_payload: invoicePayload(25_000n),
 			}),
 		);
 
 		expect(ledger.grantPayment).toHaveBeenCalledWith(
-			expect.objectContaining({ stars: 500, credits: 5_000_000n }),
+			expect.objectContaining({ stars: 500, credits: 25_000n }),
 		);
 	});
 
@@ -365,7 +364,7 @@ describe("successful payment", () => {
 				userId: 7,
 				chargeId: "charge-1",
 				stars: 100,
-				payload: "pack:100",
+				payload: "pack:5000",
 				error: expect.stringContaining("db down"),
 			}),
 		);

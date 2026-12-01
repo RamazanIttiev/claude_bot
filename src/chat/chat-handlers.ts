@@ -1,5 +1,5 @@
 import { Composer, type Context } from "grammy";
-import { formatStars } from "../credits/stars.js";
+import { formatCredits } from "../credits/format-credits.js";
 import type { ChatService, ReplyResult } from "./chat-service.js";
 import { splitMessage } from "./split-message.js";
 
@@ -26,24 +26,20 @@ export const usageMessage = ({
 	limit,
 	resetsAt,
 	balance,
-	creditsPerStar,
 }: {
 	readonly used: number;
 	readonly limit: number;
 	readonly resetsAt: Date;
 	readonly balance: bigint;
-	readonly creditsPerStar: number;
 }): string =>
-	`Free requests: ${used}/${limit} this week (resets on ${resetsAt.toISOString().slice(0, 10)} at 00:00 UTC)\nBalance: ${formatStars({ credits: balance, creditsPerStar })} Stars`;
+	`Free requests: ${used}/${limit} this week (resets on ${resetsAt.toISOString().slice(0, 10)} at 00:00 UTC)\nBalance: ${formatCredits(balance)} credits`;
 
 export const balanceMessage = ({
 	balance,
-	creditsPerStar,
 }: {
 	readonly balance: bigint;
-	readonly creditsPerStar: number;
 }): string =>
-	`Balance: ${formatStars({ credits: balance, creditsPerStar })} Stars${balance === 0n ? "\nSend /buy to top up." : ""}`;
+	`Balance: ${formatCredits(balance)} credits${balance === 0n ? "\nSend /buy to top up." : ""}`;
 
 const textOf = (result: ReplyResult): string => {
 	if (result.kind === "too_long") return tooLongMessage(result.maxChars);
@@ -55,11 +51,9 @@ const textOf = (result: ReplyResult): string => {
 export const createChatHandlers = ({
 	chat,
 	topUp,
-	creditsPerStar,
 }: {
 	readonly chat: ChatService;
 	readonly topUp: (ctx: Context) => Promise<void>;
-	readonly creditsPerStar: number;
 }): Composer<Context> => {
 	const composer = new Composer<Context>();
 
@@ -73,18 +67,14 @@ export const createChatHandlers = ({
 	texts.command("usage", async (ctx) => {
 		const result = await chat.usage(ctx.from.id);
 		await ctx.reply(
-			result.kind === "unlimited"
-				? UNLIMITED_MESSAGE
-				: usageMessage({ ...result, creditsPerStar }),
+			result.kind === "unlimited" ? UNLIMITED_MESSAGE : usageMessage(result),
 		);
 	});
 
 	texts.command("balance", async (ctx) => {
 		const result = await chat.usage(ctx.from.id);
 		await ctx.reply(
-			result.kind === "unlimited"
-				? UNLIMITED_MESSAGE
-				: balanceMessage({ ...result, creditsPerStar }),
+			result.kind === "unlimited" ? UNLIMITED_MESSAGE : balanceMessage(result),
 		);
 	});
 

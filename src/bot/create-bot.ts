@@ -35,7 +35,7 @@ export const GREETING = [
 	"Commands:",
 	"/start - show this message",
 	"/buy - top up with Telegram Stars",
-	"/balance - show your balance in Stars",
+	"/balance - show your credits",
 	"/clear - forget the conversation so far",
 	"/usage - show your free requests and balance",
 	"/terms - how it works",

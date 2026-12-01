@@ -2,8 +2,8 @@ import { Composer, type Context } from "grammy";
 import type { BotLogger } from "../bot/create-bot.js";
 import { describeError } from "../bot/describe-error.js";
 import type { Pack } from "../config/env.js";
+import { formatCredits } from "../credits/format-credits.js";
 import type { CreditLedger } from "../credits/ledger.js";
-import { formatStars } from "../credits/stars.js";
 
 const STARS_CURRENCY = "XTR";
 
@@ -17,18 +17,16 @@ export const CREDITING_FAILED_MESSAGE =
 const DECLINED_ORDER_MESSAGE =
 	"This credit pack is no longer available. Please send /buy again.";
 
-export const invoicePayload = (stars: number): string => `pack:${stars}`;
+export const invoicePayload = (credits: bigint): string => `pack:${credits}`;
 
 export const creditedMessage = ({
-	stars,
+	credits,
 	balance,
-	creditsPerStar,
 }: {
-	readonly stars: number;
+	readonly credits: bigint;
 	readonly balance: bigint;
-	readonly creditsPerStar: number;
 }): string =>
-	`Thank you! Added ${stars} Stars. Your balance: ${formatStars({ credits: balance, creditsPerStar })} Stars.`;
+	`Thank you! Added ${formatCredits(credits)} credits. Your balance: ${formatCredits(balance)} credits.`;
 
 type Order = {
 	readonly currency: string;
@@ -38,14 +36,12 @@ type Order = {
 
 export const createPaymentHandlers = ({
 	packs,
-	creditsPerStar,
 	ledger,
 	logger,
 	paySupportText,
 	termsText,
 }: {
 	readonly packs: readonly Pack[];
-	readonly creditsPerStar: number;
 	readonly ledger: Pick<CreditLedger, "grantPayment">;
 	readonly logger: BotLogger;
 	readonly paySupportText: string;
@@ -59,7 +55,7 @@ export const createPaymentHandlers = ({
 		order.currency === STARS_CURRENCY
 			? packs.find(
 					(pack) =>
-						invoicePayload(pack.stars) === order.invoice_payload &&
+						invoicePayload(pack.credits) === order.invoice_payload &&
 						pack.stars === order.total_amount,
 				)
 			: undefined;
@@ -106,9 +102,8 @@ export const createPaymentHandlers = ({
 			result.kind === "duplicate"
 				? ALREADY_CREDITED_MESSAGE
 				: creditedMessage({
-						stars: pack.stars,
+						credits: pack.credits,
 						balance: result.balance,
-						creditsPerStar,
 					}),
 		);
 	});
@@ -121,11 +116,11 @@ export const createPaymentHandlers = ({
 			return;
 		}
 		for (const pack of packs) {
-			const label = `${pack.stars} Stars`;
+			const label = `${formatCredits(pack.credits)} credits`;
 			await ctx.replyWithInvoice(
 				label,
-				`Top up ${pack.stars} Stars of balance. Each answer spends its real cost from it.`,
-				invoicePayload(pack.stars),
+				`Top up ${formatCredits(pack.credits)} credits of balance. Each answer spends its real cost from it.`,
+				invoicePayload(pack.credits),
 				STARS_CURRENCY,
 				[{ label, amount: pack.stars }],
 				{ provider_token: "" },
