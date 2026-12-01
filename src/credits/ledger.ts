@@ -52,6 +52,18 @@ export type CreditLedger = {
 
 const LOCK = { mode: "pessimistic_write" } as const;
 
+const smaller = (first: bigint, second: bigint): bigint => {
+	// Stryker disable next-line EqualityOperator: at equal amounts both branches return the same value
+	if (first < second) return first;
+	return second;
+};
+
+const excess = (amount: bigint, limit: bigint): bigint => {
+	// Stryker disable next-line EqualityOperator: at equal amounts the excess is 0 either way
+	if (amount > limit) return amount - limit;
+	return 0n;
+};
+
 export const createPostgresLedger = ({
 	database,
 }: {
@@ -103,7 +115,7 @@ export const createPostgresLedger = ({
 			const balances = manager.getRepository(BalanceEntity);
 			const row = await balances.findOne({ where: { userId }, lock: LOCK });
 			const available = row?.credits ?? 0n;
-			const held = available < maxCost ? available : maxCost;
+			const held = smaller(available, maxCost);
 			if (held > 0n)
 				await balances.update(
 					{ userId },
@@ -118,9 +130,9 @@ export const createPostgresLedger = ({
 				where: { userId },
 				lock: LOCK,
 			});
-			const refund = cost < reserved ? reserved - cost : 0n;
-			const wanted = cost > reserved ? cost - reserved : 0n;
-			const extra = wanted < row.credits ? wanted : row.credits;
+			const refund = excess(reserved, cost);
+			const wanted = excess(cost, reserved);
+			const extra = smaller(wanted, row.credits);
 			const charged = cost - (wanted - extra);
 			if (refund > 0n || extra > 0n)
 				await balances.update(
@@ -159,7 +171,7 @@ export const createPostgresLedger = ({
 				? await balances.findOne({ where: { userId }, lock: LOCK })
 				: null;
 			const available = row?.credits ?? 0n;
-			const charged = available < cost ? available : cost;
+			const charged = smaller(available, cost);
 			if (charged > 0n)
 				await balances.update(
 					{ userId },
