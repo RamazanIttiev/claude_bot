@@ -88,6 +88,7 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 						free: { model: config.freeModel, rates: config.freeRates },
 					},
 					ownerIds: unlimitedOwners(config),
+					maxOutputTokens: config.maxOutputTokens,
 				}),
 		},
 		{

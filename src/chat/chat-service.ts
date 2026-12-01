@@ -55,7 +55,7 @@ export const createChatService = ({
 	freeHistoryMaxMessages,
 }: {
 	readonly claude: ClaudeClient;
-	readonly billing: Pick<Billing, "record">;
+	readonly billing: Pick<Billing, "record" | "reserve" | "settle" | "release">;
 	readonly history: HistoryStore;
 	readonly quota: RequestQuota;
 	readonly balances: Pick<CreditLedger, "balanceOf">;
@@ -66,44 +66,79 @@ export const createChatService = ({
 	readonly historyMaxMessages: number;
 	readonly freeHistoryMaxMessages: number;
 }): ChatService => {
-	const tierFor = async (
-		userId: number,
-	): Promise<
-		| { readonly kind: "run"; readonly tier: Tier }
-		| Extract<ReplyResult, { kind: "top_up_needed" }>
-	> => {
-		if (isOwner({ ownerIds, userId })) return { kind: "run", tier: "paid" };
-		if ((await balances.balanceOf(userId)) > 0n)
-			return { kind: "run", tier: "paid" };
+	type Route =
+		| {
+				readonly tier: Tier;
+				readonly reserved: bigint;
+				readonly messages: readonly ChatMessage[];
+		  }
+		| Extract<ReplyResult, { kind: "top_up_needed" }>;
+
+	const routeFor = async ({
+		userId,
+		conversation,
+	}: {
+		readonly userId: number;
+		readonly conversation: readonly ChatMessage[];
+	}): Promise<Route> => {
+		const paidMessages = recentFromUser(conversation, historyMaxMessages);
+		if (isOwner({ ownerIds, userId }))
+			return { tier: "paid", reserved: 0n, messages: paidMessages };
+		const reserved = await billing.reserve({
+			userId,
+			inputChars: paidMessages.reduce(
+				(total, message) => total + message.content.length,
+				systemPrompt.length,
+			),
+		});
+		if (reserved > 0n)
+			return { tier: "paid", reserved, messages: paidMessages };
 		const { allowed, ...window } = await quota.tryConsume({
 			userId,
 			now: clock(),
 		});
-		if (allowed) return { kind: "run", tier: "free" };
-		return { kind: "top_up_needed", ...window };
+		if (!allowed) return { kind: "top_up_needed", ...window };
+		return {
+			tier: "free",
+			reserved: 0n,
+			messages: recentFromUser(conversation, freeHistoryMaxMessages),
+		};
 	};
+
+	const bill = ({
+		userId,
+		usage,
+		tier,
+		reserved,
+	}: {
+		readonly userId: number;
+		readonly usage: Usage;
+		readonly tier: Tier;
+		readonly reserved: bigint;
+	}): Promise<void> =>
+		reserved > 0n
+			? billing.settle({ userId, usage, reserved })
+			: billing.record({ userId, usage, tier });
+
 	return {
 		reply: async ({ userId, text }) => {
 			if (text.length > maxInputChars)
 				return { kind: "too_long", maxChars: maxInputChars };
-			const route = await tierFor(userId);
-			if (route.kind === "top_up_needed") return route;
-			const { tier } = route;
 			const question: ChatMessage = { role: "user", content: text };
-			const stored = await history.load(userId);
-			const completion = await claude.complete({
-				tier: tier,
-				system: systemPrompt,
-				messages: recentFromUser(
-					[...stored, question],
-					tier === "free" ? freeHistoryMaxMessages : historyMaxMessages,
-				),
-			});
-			await billing.record({
+			const route = await routeFor({
 				userId,
-				usage: completion.usage,
-				tier: tier,
+				conversation: [...(await history.load(userId)), question],
 			});
+			if ("kind" in route) return route;
+			const { tier, reserved, messages } = route;
+			const completion = await claude
+				.complete({ tier, system: systemPrompt, messages })
+				.catch(async (error: unknown) => {
+					if (reserved > 0n)
+						await billing.release({ userId, reserved }).catch(() => undefined);
+					throw error;
+				});
+			await bill({ userId, usage: completion.usage, tier, reserved });
 			if (completion.stopReason === "refusal" || completion.text === "")
 				return { kind: "declined" };
 			await history.append(userId, [

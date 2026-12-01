@@ -415,3 +415,149 @@ describe("credit migrations", () => {
 		).rejects.toThrowError();
 	});
 });
+
+describe("reservations", () => {
+	const ledger = () => createPostgresLedger({ database: dataSource });
+
+	const balanceOfUser = (userId: number) => ledger().balanceOf(userId);
+
+	it("holds the worst-case cost out of the balance", async () => {
+		await seed(1, 1_000n);
+
+		const held = await ledger().reserve({ userId: 1, maxCost: 300n });
+
+		expect(held).toBe(300n);
+		expect(await balanceOfUser(1)).toBe(700n);
+	});
+
+	it("holds the whole balance when it is smaller than the worst case", async () => {
+		await seed(1, 100n);
+
+		const held = await ledger().reserve({ userId: 1, maxCost: 300n });
+
+		expect(held).toBe(100n);
+		expect(await balanceOfUser(1)).toBe(0n);
+	});
+
+	it.each([
+		["no balance row", undefined],
+		["an empty balance", 0n],
+	])("holds nothing for a user with %s", async (_name, credits) => {
+		if (credits !== undefined) await seed(1, credits);
+
+		const held = await ledger().reserve({ userId: 1, maxCost: 300n });
+
+		expect(held).toBe(0n);
+		expect(await balances(dataSource)).toEqual(
+			credits === undefined ? [] : [{ userId: 1, credits: 0n }],
+		);
+	});
+
+	it("never holds more than the balance when requests arrive at once", async () => {
+		await seed(1, 100n);
+
+		const held = await Promise.all(
+			Array.from({ length: 6 }, () =>
+				ledger().reserve({ userId: 1, maxCost: 60n }),
+			),
+		);
+
+		expect(held.reduce((sum, amount) => sum + amount, 0n)).toBe(100n);
+		expect([...held].sort()).toEqual([0n, 0n, 0n, 0n, 100n - 60n, 60n].sort());
+		expect(await balanceOfUser(1)).toBe(0n);
+	});
+
+	it("gives back what a cheaper request did not use and logs the real cost", async () => {
+		await seed(1, 1_000n);
+		const reserved = await ledger().reserve({ userId: 1, maxCost: 300n });
+
+		const result = await ledger().settle({
+			userId: 1,
+			reserved,
+			model: "m",
+			usage: usage(),
+			cost: 120n,
+		});
+
+		expect(result).toEqual({ charged: 120n });
+		expect(await balanceOfUser(1)).toBe(880n);
+		expect(
+			(await logRows()).map((row) => [
+				row.cost_credits,
+				row.charged_credits,
+				row.tier,
+			]),
+		).toEqual([["120", "120", "paid"]]);
+	});
+
+	it("charges exactly the hold when the cost equals it", async () => {
+		await seed(1, 1_000n);
+		const reserved = await ledger().reserve({ userId: 1, maxCost: 300n });
+
+		const result = await ledger().settle({
+			userId: 1,
+			reserved,
+			model: "m",
+			usage: usage(),
+			cost: 300n,
+		});
+
+		expect(result).toEqual({ charged: 300n });
+		expect(await balanceOfUser(1)).toBe(700n);
+	});
+
+	it("takes the extra from the rest of the balance when the cost is above the hold", async () => {
+		await seed(1, 1_000n);
+		const reserved = await ledger().reserve({ userId: 1, maxCost: 300n });
+
+		const result = await ledger().settle({
+			userId: 1,
+			reserved,
+			model: "m",
+			usage: usage(),
+			cost: 450n,
+		});
+
+		expect(result).toEqual({ charged: 450n });
+		expect(await balanceOfUser(1)).toBe(550n);
+	});
+
+	it("takes only what is left and logs the full cost when the balance cannot cover it", async () => {
+		await seed(1, 100n);
+		const reserved = await ledger().reserve({ userId: 1, maxCost: 300n });
+
+		const result = await ledger().settle({
+			userId: 1,
+			reserved,
+			model: "m",
+			usage: usage(),
+			cost: 450n,
+		});
+
+		expect(result).toEqual({ charged: 100n });
+		expect(await balanceOfUser(1)).toBe(0n);
+		expect(
+			(await logRows()).map((row) => [row.cost_credits, row.charged_credits]),
+		).toEqual([["450", "100"]]);
+	});
+
+	it("hands a released hold back to the balance", async () => {
+		await seed(1, 1_000n);
+		const reserved = await ledger().reserve({ userId: 1, maxCost: 300n });
+
+		await ledger().release({ userId: 1, reserved });
+
+		expect(await balanceOfUser(1)).toBe(1_000n);
+		expect(await logRows()).toEqual([]);
+	});
+
+	it("keeps users' holds apart", async () => {
+		await seed(1, 500n);
+		await seed(2, 500n);
+
+		await ledger().reserve({ userId: 1, maxCost: 200n });
+
+		expect(await balanceOfUser(1)).toBe(300n);
+		expect(await balanceOfUser(2)).toBe(500n);
+	});
+});

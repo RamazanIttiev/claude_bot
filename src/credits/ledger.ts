@@ -27,7 +27,24 @@ export type GrantPaymentResult =
 	| { readonly kind: "granted"; readonly balance: bigint }
 	| { readonly kind: "duplicate" };
 
+export type SettleInput = {
+	readonly userId: number;
+	readonly reserved: bigint;
+	readonly model: string;
+	readonly usage: Usage;
+	readonly cost: bigint;
+};
+
 export type CreditLedger = {
+	reserve(input: {
+		readonly userId: number;
+		readonly maxCost: bigint;
+	}): Promise<bigint>;
+	settle(input: SettleInput): Promise<{ readonly charged: bigint }>;
+	release(input: {
+		readonly userId: number;
+		readonly reserved: bigint;
+	}): Promise<void>;
 	grantPayment(input: GrantPaymentInput): Promise<GrantPaymentResult>;
 	balanceOf(userId: number): Promise<bigint>;
 	recordUsage(input: RecordUsageInput): Promise<{ readonly charged: bigint }>;
@@ -80,6 +97,60 @@ export const createPostgresLedger = ({
 				{ credits: balance, updatedAt: new Date() },
 			);
 			return { kind: "granted", balance } as const;
+		}),
+	reserve: ({ userId, maxCost }) =>
+		database.transaction(async (manager) => {
+			const balances = manager.getRepository(BalanceEntity);
+			const row = await balances.findOne({ where: { userId }, lock: LOCK });
+			const available = row?.credits ?? 0n;
+			const held = available < maxCost ? available : maxCost;
+			if (held > 0n)
+				await balances.update(
+					{ userId },
+					{ credits: available - held, updatedAt: new Date() },
+				);
+			return held;
+		}),
+	settle: ({ userId, reserved, model, usage, cost }) =>
+		database.transaction(async (manager) => {
+			const balances = manager.getRepository(BalanceEntity);
+			const row = await balances.findOneOrFail({
+				where: { userId },
+				lock: LOCK,
+			});
+			const refund = cost < reserved ? reserved - cost : 0n;
+			const wanted = cost > reserved ? cost - reserved : 0n;
+			const extra = wanted < row.credits ? wanted : row.credits;
+			const charged = cost - (wanted - extra);
+			if (refund > 0n || extra > 0n)
+				await balances.update(
+					{ userId },
+					{ credits: row.credits + refund - extra, updatedAt: new Date() },
+				);
+			await manager.getRepository(UsageLogEntity).insert({
+				userId,
+				model,
+				inputTokens: usage.inputTokens,
+				outputTokens: usage.outputTokens,
+				cacheCreationInputTokens: usage.cacheCreationInputTokens,
+				cacheReadInputTokens: usage.cacheReadInputTokens,
+				costCredits: cost,
+				chargedCredits: charged,
+				tier: "paid",
+			});
+			return { charged };
+		}),
+	release: ({ userId, reserved }) =>
+		database.transaction(async (manager) => {
+			const balances = manager.getRepository(BalanceEntity);
+			const row = await balances.findOneOrFail({
+				where: { userId },
+				lock: LOCK,
+			});
+			await balances.update(
+				{ userId },
+				{ credits: row.credits + reserved, updatedAt: new Date() },
+			);
 		}),
 	recordUsage: ({ userId, model, usage, cost, billable, tier }) =>
 		database.transaction(async (manager) => {
