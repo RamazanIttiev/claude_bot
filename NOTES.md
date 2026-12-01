@@ -157,3 +157,10 @@ Non-payment slice (display only). Builds on slices 1 to 3.
 - **Behaviour:** `clear` deletes the user's rows. The in-memory adapter stays as a port reference implementation and test double.
 - **Known limit (OPEN):** `load` returns the whole history and the chat service trims it to the last N messages, so a very long-lived user loads more rows than needed. A `LIMIT` on the port (newest N, re-ordered) is the follow-up; rows are never pruned except by `/clear`.
 - **Migration** `1796000000004-create-chat-messages-table` is reversible (`down` drops the table); the revert test in `ledger.integration.test.ts` covers it. Existing in-memory history is not migrated (it only lived in process memory).
+
+## Credit pricing table (slice 1 of the credits-unit change)
+
+- **Unit (owner decision, 2026-12-01):** 1 credit = $0.0001 of real upstream cost. `creditRatesFor({ model })` in `src/credits/pricing.ts` returns fixed credits per million tokens for `claude-sonnet-5-5` (input 20,000, output 100,000, cache write 25,000, cache read 1,000) and `claude-haiku-5-5` (1,000 / 5,000 / 1,250 / 100), and `undefined` for any other model. Values are the list prices read from https://platform.claude.com/docs/en/about-claude/pricing on 2026-11-30 (see "Pay per usage, slice 1" above) divided by $0.0001; Haiku uses the "up to 100,000 tokens" tier, same caveat as before.
+- **`priceUsage` is unchanged:** `ceil(sum(tokens x rate) / 1,000,000)` in bigint already fits the new unit, so only the rates differ. A typical Sonnet message (2,000 in, 500 out) costs 90 credits.
+- **Margin is not in this table.** It moves into `CREDITS_PER_STAR` (a later slice), so a price change that scales every model equally is a one-number edit; a change to one model or token kind is an edit to this table.
+- **Not wired yet:** nothing reads `creditRatesFor`; the env `PAID_PRICE_*` / `FREE_PRICE_*` rates still drive billing. Replacing them, the balance migration (micro-USD to credits, divide by 100) and the Stars-to-credits constant are later slices.

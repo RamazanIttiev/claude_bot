@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { Usage } from "../../src/claude/claude-client.js";
-import { priceUsage, type Rates } from "../../src/credits/pricing.js";
+import {
+	creditRatesFor,
+	priceUsage,
+	type Rates,
+} from "../../src/credits/pricing.js";
 
 const rates: Rates = {
 	inputPerMillion: 2_000_000,
@@ -74,5 +78,49 @@ describe("priceUsage", () => {
 				rates: { ...rates, inputPerMillion: 3_333_333 },
 			}),
 		).toBe(411_522_589n);
+	});
+});
+
+describe("credit rates per model (1 credit = $0.0001 of upstream cost)", () => {
+	const priceFor = (
+		model: string,
+		tokens: Partial<Usage>,
+	): bigint | undefined => {
+		const modelRates = creditRatesFor({ model });
+		return (
+			modelRates && priceUsage({ usage: usage(tokens), rates: modelRates })
+		);
+	};
+
+	it.each([
+		["input", { inputTokens: 1_000_000 }, 20_000n],
+		["output", { outputTokens: 1_000_000 }, 100_000n],
+		["cache write", { cacheCreationInputTokens: 1_000_000 }, 25_000n],
+		["cache read", { cacheReadInputTokens: 1_000_000 }, 1_000n],
+	])("charges Sonnet 5.5 %s tokens per million", (_kind, tokens, credits) => {
+		expect(priceFor("claude-sonnet-5-5", tokens)).toBe(credits);
+	});
+
+	it.each([
+		["input", { inputTokens: 1_000_000 }, 1_000n],
+		["output", { outputTokens: 1_000_000 }, 5_000n],
+		["cache write", { cacheCreationInputTokens: 1_000_000 }, 1_250n],
+		["cache read", { cacheReadInputTokens: 1_000_000 }, 100n],
+	])("charges Haiku 5.5 %s tokens per million", (_kind, tokens, credits) => {
+		expect(priceFor("claude-haiku-5-5", tokens)).toBe(credits);
+	});
+
+	it("costs a typical Sonnet message (2,000 in, 500 out) 90 credits", () => {
+		expect(
+			priceFor("claude-sonnet-5-5", { inputTokens: 2_000, outputTokens: 500 }),
+		).toBe(90n);
+	});
+
+	it("rounds a single Haiku cache-read token up to one credit", () => {
+		expect(priceFor("claude-haiku-5-5", { cacheReadInputTokens: 1 })).toBe(1n);
+	});
+
+	it("has no rates for a model it does not know", () => {
+		expect(creditRatesFor({ model: "claude-unknown" })).toBeUndefined();
 	});
 });
