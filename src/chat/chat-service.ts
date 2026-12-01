@@ -1,4 +1,6 @@
 import { isOwner } from "../bot/access.js";
+import type { BotLogger } from "../bot/create-bot.js";
+import { describeError } from "../bot/describe-error.js";
 import type {
 	ChatMessage,
 	ClaudeClient,
@@ -47,6 +49,7 @@ export const createChatService = ({
 	history,
 	quota,
 	balances,
+	logger,
 	ownerIds,
 	clock,
 	systemPrompt,
@@ -59,6 +62,7 @@ export const createChatService = ({
 	readonly history: HistoryStore;
 	readonly quota: RequestQuota;
 	readonly balances: Pick<CreditLedger, "balanceOf">;
+	readonly logger: BotLogger;
 	readonly ownerIds: readonly number[];
 	readonly clock: () => Date;
 	readonly systemPrompt: string;
@@ -120,6 +124,23 @@ export const createChatService = ({
 			? billing.settle({ userId, usage, reserved })
 			: billing.record({ userId, usage, tier });
 
+	const giveBack = async ({
+		userId,
+		reserved,
+	}: {
+		readonly userId: number;
+		readonly reserved: bigint;
+	}): Promise<void> => {
+		if (reserved === 0n) return;
+		await billing.release({ userId, reserved }).catch((error: unknown) => {
+			logger.error("Giving back a held reservation failed", {
+				userId,
+				reserved: String(reserved),
+				error: describeError(error),
+			});
+		});
+	};
+
 	return {
 		reply: async ({ userId, text }) => {
 			if (text.length > maxInputChars)
@@ -134,11 +155,18 @@ export const createChatService = ({
 			const completion = await claude
 				.complete({ tier, system: systemPrompt, messages })
 				.catch(async (error: unknown) => {
-					if (reserved > 0n)
-						await billing.release({ userId, reserved }).catch(() => undefined);
+					await giveBack({ userId, reserved });
 					throw error;
 				});
-			await bill({ userId, usage: completion.usage, tier, reserved });
+			await bill({
+				userId,
+				usage: completion.usage,
+				tier,
+				reserved,
+			}).catch(async (error: unknown) => {
+				await giveBack({ userId, reserved });
+				throw error;
+			});
 			if (completion.stopReason === "refusal" || completion.text === "")
 				return { kind: "declined" };
 			await history.append(userId, [

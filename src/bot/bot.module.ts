@@ -153,6 +153,7 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 					history,
 					quota,
 					balances: ledger,
+					logger: new Logger("Chat"),
 					ownerIds: unlimitedOwners(config),
 					clock: () => new Date(),
 					systemPrompt: config.systemPrompt,

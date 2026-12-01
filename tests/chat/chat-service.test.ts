@@ -74,6 +74,7 @@ const setup = ({
 		if (settleFails) throw new Error("ledger down");
 	});
 	const release = vi.fn<Billing["release"]>(async () => {});
+	const logger = { error: vi.fn() };
 	const tryConsume = vi.fn<RequestQuota["tryConsume"]>(async () => quotaResult);
 	const usage = vi.fn<RequestQuota["usage"]>(async () => ({
 		used: 4,
@@ -87,6 +88,7 @@ const setup = ({
 		history,
 		quota: { tryConsume, usage },
 		balances: { balanceOf },
+		logger,
 		ownerIds,
 		clock: () => NOW,
 		systemPrompt: "SYS",
@@ -107,6 +109,7 @@ const setup = ({
 		reserve,
 		settle,
 		release,
+		logger,
 		tryConsume,
 		usage,
 		balanceOf,
@@ -566,15 +569,52 @@ describe("chat service", () => {
 			expect(await history.load(1)).toEqual([]);
 		});
 
-		it("still reports the Claude error when the held credits cannot be given back", async () => {
-			const { chat, complete, release } = setup({ reserved: 50n });
-			complete.mockRejectedValueOnce(new Error("upstream"));
-			release.mockRejectedValueOnce(new Error("ledger down"));
+		it("gives the held credits back when settling fails, and still reports the settle error", async () => {
+			const { chat, settle, release, history } = setup({
+				reserved: 50n,
+				settleFails: true,
+			});
 
 			await expect(chat.reply({ userId: 1, text: "hi" })).rejects.toThrowError(
-				"upstream",
+				"ledger down",
 			);
+
+			expect(settle).toHaveBeenCalledOnce();
+			expect(release).toHaveBeenCalledExactlyOnceWith({
+				userId: 1,
+				reserved: 50n,
+			});
+			expect(await history.load(1)).toEqual([]);
 		});
+
+		it.each([
+			["Claude fails", "upstream"],
+			["settling fails", "ledger down"],
+		])(
+			"logs a hold that cannot be given back when %s, and still reports the original error",
+			async (failure, message) => {
+				const { chat, complete, release, logger } = setup({
+					reserved: 50n,
+					settleFails: failure === "settling fails",
+				});
+				if (failure === "Claude fails")
+					complete.mockRejectedValueOnce(new Error("upstream"));
+				release.mockRejectedValueOnce(new Error("release down"));
+
+				await expect(
+					chat.reply({ userId: 1, text: "hi" }),
+				).rejects.toThrowError(message);
+
+				expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+					"Giving back a held reservation failed",
+					{
+						userId: 1,
+						reserved: "50",
+						error: expect.stringContaining("release down"),
+					},
+				);
+			},
+		);
 
 		it("does not release anything when nothing was held", async () => {
 			const { chat, complete, release } = setup();
@@ -634,13 +674,14 @@ describe("chat service", () => {
 		});
 
 		it("does not store the exchange or return the reply when billing fails", async () => {
-			const { chat, history } = setup({ recordFails: true });
+			const { chat, history, release } = setup({ recordFails: true });
 
 			await expect(chat.reply({ userId: 5, text: "hi" })).rejects.toThrowError(
 				"ledger down",
 			);
 
 			expect(await history.load(5)).toEqual([]);
+			expect(release).not.toHaveBeenCalled();
 		});
 	});
 });
