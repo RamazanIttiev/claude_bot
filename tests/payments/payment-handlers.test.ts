@@ -141,30 +141,56 @@ const setup = ({
 	return { bot, ledger, logger, sent };
 };
 
+const callbackUpdate = (data: string): Update => ({
+	update_id: 4,
+	callback_query: {
+		id: "callback-1",
+		from: { id: 7, is_bot: false, first_name: "U" },
+		chat_instance: "instance",
+		data,
+		message: {
+			message_id: 12,
+			date: 0,
+			chat: { id: 7, type: "private", first_name: "U" },
+		},
+	},
+});
+
+const textUpdate = (
+	text: string,
+	chatType: "private" | "group" = "private",
+): Update => ({
+	update_id: 5,
+	message: {
+		message_id: 13,
+		date: 0,
+		chat:
+			chatType === "private"
+				? { id: 7, type: "private", first_name: "U" }
+				: { id: -7, type: "group", title: "G" },
+		from: { id: 7, is_bot: false, first_name: "U" },
+		text,
+	},
+});
+
+const TOP_UP_MENU = {
+	chat_id: 7,
+	text: "Choose a top-up:",
+	reply_markup: {
+		inline_keyboard: [
+			[{ text: "5,000 credits — ⭐100", callback_data: "topup:5000" }],
+			[{ text: "25,000 credits — ⭐500", callback_data: "topup:25000" }],
+		],
+	},
+};
+
 describe("/buy", () => {
-	it("sends one Stars invoice per pack in a private chat", async () => {
+	it("sends one message with a button per pack, one per row, in a private chat", async () => {
 		const { bot, sent } = setup();
 
 		await bot.handleUpdate(commandUpdate("buy"));
 
-		expect(sent.map((call) => call.method)).toEqual([
-			"sendInvoice",
-			"sendInvoice",
-		]);
-		expect(sent[0]?.payload).toEqual({
-			chat_id: 7,
-			title: "5,000 credits",
-			description:
-				"Top up 5,000 credits of balance. Each answer spends its real cost from it.",
-			payload: "pack:5000",
-			provider_token: "",
-			currency: "XTR",
-			prices: [{ label: "5,000 credits", amount: 100 }],
-		});
-		expect(sent[1]?.payload).toMatchObject({
-			payload: "pack:25000",
-			prices: [{ label: "25,000 credits", amount: 500 }],
-		});
+		expect(sent).toEqual([{ method: "sendMessage", payload: TOP_UP_MENU }]);
 	});
 
 	it("refuses to sell outside a private chat", async () => {
@@ -179,6 +205,94 @@ describe("/buy", () => {
 			},
 		]);
 	});
+});
+
+describe("Top up button", () => {
+	it("opens the same top-up menu as /buy", async () => {
+		const { bot, sent } = setup();
+
+		await bot.handleUpdate(textUpdate("⭐ Top up"));
+
+		expect(sent).toEqual([{ method: "sendMessage", payload: TOP_UP_MENU }]);
+	});
+
+	it("refuses outside a private chat", async () => {
+		const { bot, sent } = setup();
+
+		await bot.handleUpdate(textUpdate("⭐ Top up", "group"));
+
+		expect(sent).toEqual([
+			{
+				method: "sendMessage",
+				payload: expect.objectContaining({ text: PRIVATE_ONLY_MESSAGE }),
+			},
+		]);
+	});
+
+	it("is matched as a whole message only", async () => {
+		const { bot, sent } = setup();
+
+		await bot.handleUpdate(textUpdate("⭐ Top up please"));
+		await bot.handleUpdate(textUpdate("x ⭐ Top up"));
+
+		expect(sent).toEqual([]);
+	});
+});
+
+describe("choosing a pack", () => {
+	it("answers the button press and sends the invoice for that pack", async () => {
+		const { bot, sent } = setup();
+
+		await bot.handleUpdate(callbackUpdate("topup:25000"));
+
+		expect(sent).toEqual([
+			{
+				method: "answerCallbackQuery",
+				payload: { callback_query_id: "callback-1" },
+			},
+			{
+				method: "sendInvoice",
+				payload: {
+					chat_id: 7,
+					title: "25,000 credits",
+					description:
+						"Top up 25,000 credits of balance. Each answer spends its real cost from it.",
+					payload: "pack:25000",
+					provider_token: "",
+					currency: "XTR",
+					prices: [{ label: "25,000 credits", amount: 500 }],
+				},
+			},
+		]);
+	});
+
+	it("tells the user when the pack no longer exists, without sending an invoice", async () => {
+		const { bot, sent } = setup();
+
+		await bot.handleUpdate(callbackUpdate("topup:7"));
+
+		expect(sent).toEqual([
+			{
+				method: "answerCallbackQuery",
+				payload: {
+					callback_query_id: "callback-1",
+					text: "This credit pack is no longer available. Please send /buy again.",
+					show_alert: true,
+				},
+			},
+		]);
+	});
+
+	it.each(["other", "topup:", "topup:5000x", "xtopup:5000", "topup:-5000"])(
+		"ignores a button press with data %j",
+		async (data) => {
+			const { bot, sent } = setup();
+
+			await bot.handleUpdate(callbackUpdate(data));
+
+			expect(sent).toEqual([]);
+		},
+	);
 });
 
 describe("/paysupport and /terms", () => {

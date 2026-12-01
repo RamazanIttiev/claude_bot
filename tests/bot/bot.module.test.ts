@@ -1,6 +1,6 @@
 import { Logger } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
-import { Bot } from "grammy";
+import { Api, Bot } from "grammy";
 import type { Update } from "grammy/types";
 import type { DataSource } from "typeorm";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -60,7 +60,17 @@ const config: AppConfig = {
 	rateLimit: { limit: 10, windowMs: 60_000 },
 };
 
+const stubMenu = () => ({
+	setMyCommands: vi
+		.spyOn(Api.prototype, "setMyCommands")
+		.mockResolvedValue(true),
+	setChatMenuButton: vi
+		.spyOn(Api.prototype, "setChatMenuButton")
+		.mockResolvedValue(true),
+});
+
 const compile = async () => {
+	if (!vi.isMockFunction(Api.prototype.setMyCommands)) stubMenu();
 	const moduleRef = await Test.createTestingModule({
 		imports: [ConfigModule, InfraModule, BotModule],
 	})
@@ -88,6 +98,47 @@ describe("BotModule", () => {
 
 		await app.close();
 		expect(stop).toHaveBeenCalledOnce();
+	});
+
+	it("publishes the command menu before polling starts", async () => {
+		const start = vi
+			.spyOn(Bot.prototype, "start")
+			.mockReturnValue(new Promise(() => {}));
+		vi.spyOn(Bot.prototype, "stop").mockResolvedValue();
+		const { setMyCommands, setChatMenuButton } = stubMenu();
+		const app = await compile();
+
+		await app.init();
+
+		expect(setMyCommands).toHaveBeenCalledOnce();
+		expect(setChatMenuButton).toHaveBeenCalledExactlyOnceWith({
+			menu_button: { type: "commands" },
+		});
+		expect(setMyCommands.mock.invocationCallOrder[0]).toBeLessThan(
+			start.mock.invocationCallOrder[0] ?? 0,
+		);
+		await app.close();
+	});
+
+	it("still starts polling when the command menu cannot be published", async () => {
+		const start = vi
+			.spyOn(Bot.prototype, "start")
+			.mockReturnValue(new Promise(() => {}));
+		vi.spyOn(Bot.prototype, "stop").mockResolvedValue();
+		stubMenu().setMyCommands.mockRejectedValue(new Error("network down"));
+		const error = vi.spyOn(Logger.prototype, "error").mockReturnValue();
+		const app = await compile();
+
+		await app.init();
+
+		expect(start).toHaveBeenCalledOnce();
+		expect(error).toHaveBeenCalledWith(
+			"Registering the command menu failed",
+			expect.objectContaining({
+				error: expect.stringContaining("network down"),
+			}),
+		);
+		await app.close();
 	});
 
 	it("logs a polling failure instead of crashing the process", async () => {
@@ -233,11 +284,19 @@ describe("BotModule", () => {
 				),
 			).toBeDefined();
 			expect(sent.at(-1)).toMatchObject({
-				method: "sendInvoice",
+				method: "sendMessage",
 				payload: {
-					currency: "XTR",
-					payload: "pack:1000000",
-					prices: [{ label: "1,000,000 credits", amount: 100 }],
+					text: "Choose a top-up:",
+					reply_markup: {
+						inline_keyboard: [
+							[
+								{
+									text: "1,000,000 credits — ⭐100",
+									callback_data: "topup:1000000",
+								},
+							],
+						],
+					},
 				},
 			});
 			await moduleRef.close();
@@ -294,9 +353,13 @@ describe("BotModule", () => {
 					charged_credits: "0",
 				},
 			]);
-			expect(sent.filter((call) => call.method === "sendInvoice")).toHaveLength(
-				1,
-			);
+			expect(
+				sent.filter(
+					(call) =>
+						call.method === "sendMessage" &&
+						call.payload.text === "Choose a top-up:",
+				),
+			).toHaveLength(1);
 			expect(
 				sent.filter((call) => call.method === "editMessageText").at(-1)?.payload
 					.text,
@@ -365,7 +428,7 @@ describe("BotModule", () => {
 			await moduleRef.close();
 		});
 
-		it("sells credits end to end: invoice, pre-checkout, one grant even if Telegram repeats the payment", async () => {
+		it("sells credits end to end: top-up menu, pack button, invoice, pre-checkout, one grant even if Telegram repeats the payment", async () => {
 			const { moduleRef, dataSource, lastText, sent, update } = await open();
 			const payment = {
 				update_id: 9,
@@ -396,6 +459,20 @@ describe("BotModule", () => {
 				},
 			});
 			await update({
+				update_id: 14,
+				callback_query: {
+					id: "cb",
+					from: { id: 4, is_bot: false, first_name: "U" },
+					chat_instance: "instance",
+					data: "topup:1000000",
+					message: {
+						message_id: 5,
+						date: 0,
+						chat: { id: 4, type: "private", first_name: "U" },
+					},
+				},
+			});
+			await update({
 				update_id: 8,
 				pre_checkout_query: {
 					id: "q",
@@ -408,7 +485,15 @@ describe("BotModule", () => {
 			await update(payment);
 			await update(payment);
 
-			expect(sent.map((call) => call.method)).toContain("sendInvoice");
+			expect(
+				sent.find((call) => call.method === "sendMessage")?.payload.text,
+			).toBe("Choose a top-up:");
+			expect(
+				sent.find((call) => call.method === "sendInvoice")?.payload,
+			).toMatchObject({
+				payload: "pack:1000000",
+				prices: [{ label: "1,000,000 credits", amount: 100 }],
+			});
 			expect(
 				sent.find((call) => call.method === "answerPreCheckoutQuery")?.payload,
 			).toMatchObject({ ok: true });
