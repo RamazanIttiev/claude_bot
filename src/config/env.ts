@@ -27,7 +27,7 @@ const positiveInt = (fallback: number) =>
 		.pipe(z.number().int().positive())
 		.default(fallback);
 
-const MAX_STARS = 2_147_483_647;
+const MAX_PACK_STARS = 2_100_000_000;
 
 const digits = z.string().regex(/^\d+$/);
 
@@ -108,7 +108,7 @@ const envSchema = z
 				path: ["FREE_MODEL"],
 				message: "no credit rates for this model",
 			});
-		if (packs.some((pack) => pack.stars > MAX_STARS))
+		if (packs.some((pack) => pack.stars > MAX_PACK_STARS))
 			context.addIssue({
 				code: "custom",
 				path: ["CREDITS_PACKS"],

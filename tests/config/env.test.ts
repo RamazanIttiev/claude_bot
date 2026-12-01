@@ -322,6 +322,16 @@ describe("parseEnv", () => {
 		).toThrowError(/CREDITS_PACKS: Star price too large/);
 	});
 
+	it("rejects the list when only one pack's Star price is too large", () => {
+		expect(() =>
+			parseEnv({
+				...validEnv,
+				CREDITS_PER_STAR: "1",
+				CREDITS_PACKS: "100,2200000000",
+			}),
+		).toThrowError(/CREDITS_PACKS: Star price too large/);
+	});
+
 	it("accepts the largest pack Telegram allows", () => {
 		expect(
 			parseEnv({

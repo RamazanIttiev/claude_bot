@@ -1,11 +1,9 @@
 export type Pack = { readonly stars: number; readonly credits: bigint };
 
 const SIGNIFICANT_DIGITS = 2;
-const UNROUNDED_BELOW = 10 ** SIGNIFICANT_DIGITS;
 
 const roundToNiceNumber = (value: number): number => {
-	if (value < UNROUNDED_BELOW) return value;
-	const step = 10 ** (String(value).length - SIGNIFICANT_DIGITS);
+	const step = 10 ** Math.max(String(value).length - SIGNIFICANT_DIGITS, 0);
 	return Math.floor((value + step / 2) / step) * step;
 };
 

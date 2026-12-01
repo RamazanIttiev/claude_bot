@@ -26,6 +26,11 @@ describe("buildPacks", () => {
 		expect(starsFor(130, 43)).toBe(4);
 	});
 
+	it("keeps one-digit prices exact", () => {
+		expect(starsFor(129, 43)).toBe(3);
+		expect(starsFor(387, 43)).toBe(9);
+	});
+
 	it("charges exactly the division when it is already a whole nice number", () => {
 		expect(starsFor(4_300, 43)).toBe(100);
 	});

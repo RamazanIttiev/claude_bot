@@ -244,6 +244,12 @@ describe("payment messages", () => {
 		);
 	});
 
+	it("keeps the rejected-payment text stable and pointing to /paysupport", () => {
+		expect(REJECTED_PAYMENT_MESSAGE).toBe(
+			"Your payment was received but does not match any credit pack, so no credits were added. Please contact support with /paysupport.",
+		);
+	});
+
 	it("tells users to top up in a private chat", () => {
 		expect(PRIVATE_ONLY_MESSAGE).toBe(
 			"Please top up in a private chat with me.",
