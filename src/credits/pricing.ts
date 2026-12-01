@@ -9,6 +9,33 @@ export type Rates = {
 
 const TOKENS_PER_UNIT = 1_000_000n;
 
+const CREDIT_RATES: ReadonlyMap<string, Rates> = new Map([
+	[
+		"claude-sonnet-5-5",
+		{
+			inputPerMillion: 20_000,
+			outputPerMillion: 100_000,
+			cacheWritePerMillion: 25_000,
+			cacheReadPerMillion: 1_000,
+		},
+	],
+	[
+		"claude-haiku-5-5",
+		{
+			inputPerMillion: 1_000,
+			outputPerMillion: 5_000,
+			cacheWritePerMillion: 1_250,
+			cacheReadPerMillion: 100,
+		},
+	],
+]);
+
+export const creditRatesFor = ({
+	model,
+}: {
+	readonly model: string;
+}): Rates | undefined => CREDIT_RATES.get(model);
+
 export const priceUsage = ({
 	usage,
 	rates,
