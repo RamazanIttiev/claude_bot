@@ -3,9 +3,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createDataSource } from "../../src/database/data-source.js";
 import { createRequestQuota } from "../../src/quota/request-quota.js";
 import { clearTables } from "../support/db.js";
+import { testDatabaseUrl } from "../support/test-database.js";
 
-const TEST_DATABASE_URL =
-	process.env.TEST_DATABASE_URL ?? "postgres://bot:bot@localhost:5433/bot";
+const TEST_DATABASE_URL = testDatabaseUrl();
 
 const WEEKLY_LIMIT = 3;
 const WEDNESDAY = new Date("2026-12-02T15:30:00Z");
