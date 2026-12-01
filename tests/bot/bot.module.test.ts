@@ -23,12 +23,13 @@ import {
 	seedBalance,
 	usageRows,
 } from "../support/db.js";
+import { testDatabaseUrl } from "../support/test-database.js";
 
 const config: AppConfig = {
 	port: 0,
 	telegramBotToken: "123:abc",
 	claudeAuth: { kind: "api-key", apiKey: "sk-test" },
-	databaseUrl: "postgres://bot:bot@localhost:5433/bot",
+	databaseUrl: testDatabaseUrl(),
 	redisUrl: "redis://localhost:6379",
 	ownerTelegramIds: [1],
 	ownersUnlimited: true,
