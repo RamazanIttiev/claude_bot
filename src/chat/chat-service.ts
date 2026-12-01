@@ -73,13 +73,13 @@ export const createChatService = ({
 		| Extract<ReplyResult, { kind: "top_up_needed" }>
 	> => {
 		if (isOwner({ ownerIds, userId })) return { kind: "run", tier: "paid" };
+		if ((await balances.balanceOf(userId)) > 0n)
+			return { kind: "run", tier: "paid" };
 		const { allowed, ...window } = await quota.tryConsume({
 			userId,
 			now: clock(),
 		});
 		if (allowed) return { kind: "run", tier: "free" };
-		if ((await balances.balanceOf(userId)) > 0n)
-			return { kind: "run", tier: "paid" };
 		return { kind: "top_up_needed", ...window };
 	};
 	return {

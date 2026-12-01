@@ -3,14 +3,12 @@ import type { Update } from "grammy/types";
 import { describe, expect, it, vi } from "vitest";
 import type { BotInfo } from "../../src/bot/create-bot.js";
 import {
-	balanceMessage,
 	createChatHandlers,
 	ERROR_MESSAGE,
 	LOADING_MESSAGE,
 	tooLongMessage,
 	topUpNeededMessage,
 	UNLIMITED_MESSAGE,
-	usageMessage,
 } from "../../src/chat/chat-handlers.js";
 import type {
 	ChatService,
@@ -116,18 +114,26 @@ const setup = ({
 	const topUp = vi.fn(async (_ctx: Context) => {
 		if (topUpError) throw topUpError;
 	});
-	bot.use(createChatHandlers({ chat, topUp }));
+	bot.use(
+		createChatHandlers({
+			chat,
+			topUp,
+			clock: () => new Date("2026-12-02T10:00:00Z"),
+			paidModel: "claude-sonnet-5-5",
+			freeModel: "claude-haiku-5-5",
+		}),
+	);
 	return { bot, chat, sent, topUp };
 };
 
 const methods = (sent: readonly { method: string }[]): string[] =>
 	sent.map((call) => call.method);
 
-describe("/usage", () => {
-	it("replies with the free requests, the reset date and the balance in credits", async () => {
+describe("/account", () => {
+	it("replies with the plan status as HTML", async () => {
 		const { bot, chat, sent } = setup();
 
-		await bot.handleUpdate(textUpdate("/usage", 7));
+		await bot.handleUpdate(textUpdate("/account", 7));
 
 		expect(chat.usage).toHaveBeenCalledExactlyOnceWith(7);
 		expect(chat.reply).not.toHaveBeenCalled();
@@ -136,16 +142,50 @@ describe("/usage", () => {
 				method: "sendMessage",
 				payload: expect.objectContaining({
 					chat_id: 7,
-					text: "Free requests: 1/50 this week (resets on 2026-12-07 at 00:00 UTC)\nBalance: 1,000,000 credits",
+					parse_mode: "HTML",
+					text: [
+						"Plan: Pay as you go",
+						"💰 Balance: 1,000,000 credits",
+						"🤖 Model: Claude Sonnet 5.5",
+						"",
+						"Top up: /buy",
+					].join("\n"),
 				}),
 			},
 		]);
 	});
 
-	it("tells owners they are unlimited", async () => {
+	it("shows the Free plan to a user without credits", async () => {
+		const { bot, sent } = setup({
+			usageResult: {
+				kind: "quota",
+				used: 20,
+				limit: 30,
+				resetsAt: new Date("2026-12-04T13:00:00Z"),
+				balance: 0n,
+			},
+		});
+
+		await bot.handleUpdate(textUpdate("/account", 7));
+
+		expect(sent[0]?.payload).toMatchObject({
+			parse_mode: "HTML",
+			text: [
+				"Plan: Free",
+				"📊 Free requests left this week: 10 of 30",
+				"Resets in 2d 3h",
+				"💰 Balance: 0 credits",
+				"🤖 Model: Claude Haiku 5.5",
+				"",
+				"Want Claude Sonnet 5.5? Top up: /buy",
+			].join("\n"),
+		});
+	});
+
+	it("tells owners they are unlimited, as plain text", async () => {
 		const { bot, sent } = setup({ usageResult: { kind: "unlimited" } });
 
-		await bot.handleUpdate(textUpdate("/usage", 7));
+		await bot.handleUpdate(textUpdate("/account", 7));
 
 		expect(UNLIMITED_MESSAGE).toBe("You have unlimited requests.");
 		expect(sent).toEqual([
@@ -154,68 +194,17 @@ describe("/usage", () => {
 				payload: expect.objectContaining({ text: UNLIMITED_MESSAGE }),
 			},
 		]);
+		expect(sent[0]?.payload).not.toHaveProperty("parse_mode");
 	});
 
-	it("formats the counter, the reset date and the balance", () => {
-		expect(
-			usageMessage({
-				used: 50,
-				limit: 50,
-				resetsAt: new Date("2026-12-14T00:00:00Z"),
-				balance: 123_456n,
-			}),
-		).toBe(
-			"Free requests: 50/50 this week (resets on 2026-12-14 at 00:00 UTC)\nBalance: 123,456 credits",
-		);
-	});
-});
-
-describe("/balance", () => {
-	it("replies with the balance in credits", async () => {
+	it("no longer answers the old /usage and /balance commands", async () => {
 		const { bot, chat, sent } = setup();
 
+		await bot.handleUpdate(textUpdate("/usage", 7));
 		await bot.handleUpdate(textUpdate("/balance", 7));
 
-		expect(chat.usage).toHaveBeenCalledExactlyOnceWith(7);
-		expect(sent).toEqual([
-			{
-				method: "sendMessage",
-				payload: expect.objectContaining({
-					chat_id: 7,
-					text: "Balance: 1,000,000 credits",
-				}),
-			},
-		]);
-	});
-
-	it("points an empty balance to /buy", async () => {
-		const { bot, sent } = setup({
-			usageResult: {
-				kind: "quota",
-				used: 50,
-				limit: 50,
-				resetsAt: new Date("2026-12-07T00:00:00Z"),
-				balance: 0n,
-			},
-		});
-
-		await bot.handleUpdate(textUpdate("/balance", 7));
-
-		expect(sent[0]?.payload.text).toBe(
-			"Balance: 0 credits\nSend /buy to top up.",
-		);
-	});
-
-	it("tells owners they are unlimited", async () => {
-		const { bot, sent } = setup({ usageResult: { kind: "unlimited" } });
-
-		await bot.handleUpdate(textUpdate("/balance", 7));
-
-		expect(sent[0]?.payload.text).toBe(UNLIMITED_MESSAGE);
-	});
-
-	it("formats the balance without a hint when there is some", () => {
-		expect(balanceMessage({ balance: 4_333n })).toBe("Balance: 4,333 credits");
+		expect(chat.usage).not.toHaveBeenCalled();
+		expect(sent).toEqual([]);
 	});
 });
 

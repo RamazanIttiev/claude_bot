@@ -196,35 +196,50 @@ describe("chat service", () => {
 	});
 
 	describe("routing", () => {
-		it("serves a request inside the free allowance on the free tier without looking at the balance", async () => {
-			const { chat, lastRequest, balanceOf, record } = setup({ balance: 5n });
-
-			await chat.reply({ userId: 1, text: "hi" });
-
-			expect(lastRequest().tier).toBe("free");
-			expect(balanceOf).not.toHaveBeenCalled();
-			expect(record).toHaveBeenCalledExactlyOnceWith({
-				userId: 1,
-				usage: completion().usage,
-				tier: "free",
-			});
-		});
-
-		it("serves a request on the paid tier once the free allowance is used and the balance is positive", async () => {
-			const { chat, lastRequest, balanceOf, record } = setup({
-				quotaResult: exhausted,
-				balance: 1n,
+		it("serves a user with a positive balance on the paid tier without using a free request", async () => {
+			const { chat, lastRequest, tryConsume, balanceOf, record } = setup({
+				balance: 5n,
 			});
 
 			const result = await chat.reply({ userId: 1, text: "hi" });
 
 			expect(result.kind).toBe("reply");
 			expect(balanceOf).toHaveBeenCalledExactlyOnceWith(1);
+			expect(tryConsume).not.toHaveBeenCalled();
 			expect(lastRequest().tier).toBe("paid");
 			expect(record).toHaveBeenCalledExactlyOnceWith({
 				userId: 1,
 				usage: completion().usage,
 				tier: "paid",
+			});
+		});
+
+		it("keeps paying from the balance while the free allowance is used up", async () => {
+			const { chat, lastRequest, tryConsume } = setup({
+				quotaResult: exhausted,
+				balance: 1n,
+			});
+
+			await chat.reply({ userId: 1, text: "hi" });
+
+			expect(lastRequest().tier).toBe("paid");
+			expect(tryConsume).not.toHaveBeenCalled();
+		});
+
+		it("serves a user with an empty balance inside the free allowance on the free tier", async () => {
+			const { chat, lastRequest, tryConsume, record } = setup({ balance: 0n });
+
+			await chat.reply({ userId: 1, text: "hi" });
+
+			expect(tryConsume).toHaveBeenCalledExactlyOnceWith({
+				userId: 1,
+				now: NOW,
+			});
+			expect(lastRequest().tier).toBe("free");
+			expect(record).toHaveBeenCalledExactlyOnceWith({
+				userId: 1,
+				usage: completion().usage,
+				tier: "free",
 			});
 		});
 
@@ -263,7 +278,6 @@ describe("chat service", () => {
 			const paid = setup({
 				historyMaxMessages: 4,
 				freeHistoryMaxMessages: 1,
-				quotaResult: exhausted,
 				balance: 10n,
 			});
 			for (const { chat } of [free, paid]) {

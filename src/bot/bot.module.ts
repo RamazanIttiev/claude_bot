@@ -191,6 +191,9 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 						createChatHandlers({
 							chat,
 							topUp: payments.sendInvoices,
+							clock: () => new Date(),
+							paidModel: config.paidModel,
+							freeModel: config.freeModel,
 						}),
 					],
 				}),
