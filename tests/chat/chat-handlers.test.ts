@@ -197,6 +197,28 @@ describe("/account", () => {
 		expect(sent[0]?.payload).not.toHaveProperty("parse_mode");
 	});
 
+	it("answers the Account button like /account", async () => {
+		const { bot, chat, sent } = setup();
+
+		await bot.handleUpdate(textUpdate("👤 Account", 7));
+
+		expect(chat.usage).toHaveBeenCalledExactlyOnceWith(7);
+		expect(chat.reply).not.toHaveBeenCalled();
+		expect(sent[0]?.payload).toMatchObject({
+			parse_mode: "HTML",
+			text: expect.stringMatching(/^Plan: Pay as you go\n/),
+		});
+	});
+
+	it("treats text that only contains the Account button label as a normal question", async () => {
+		const { bot, chat } = setup();
+
+		await bot.handleUpdate(textUpdate("👤 Account please", 7));
+
+		expect(chat.usage).not.toHaveBeenCalled();
+		expect(chat.reply).toHaveBeenCalledOnce();
+	});
+
 	it("no longer answers the old /usage and /balance commands", async () => {
 		const { bot, chat, sent } = setup();
 

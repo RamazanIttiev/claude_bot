@@ -4,8 +4,10 @@ import {
 	type BotError,
 	type Composer,
 	type Context,
+	Keyboard,
 	type Middleware,
 } from "grammy";
+import { messages } from "../messages/catalog.js";
 import { describeError } from "./describe-error.js";
 import type { RateLimiter } from "./rate-limit.js";
 
@@ -29,17 +31,14 @@ export type CreateBotOptions = {
 	readonly handlers?: readonly Middleware<Context>[];
 };
 
-export const GREETING = [
-	"Hello! Send me a message and I will reply.",
-	"",
-	"Commands:",
-	"/start - show this message",
-	"/buy - top up with Telegram Stars",
-	"/clear - forget the conversation so far",
-	"/account - show your plan and what is left",
-	"/terms - how it works",
-	"/paysupport - help with a payment",
-].join("\n");
+export const GREETING = messages.greeting;
+
+const chatKeyboard = (): Keyboard =>
+	new Keyboard()
+		.text(messages.buttons.account)
+		.text(messages.buttons.topUp)
+		.persistent()
+		.resized();
 
 export const createBot = ({
 	token,
@@ -76,7 +75,9 @@ export const createBot = ({
 		return payments.commands.middleware()(ctx, next);
 	});
 
-	guarded.command("start", (ctx) => ctx.reply(GREETING));
+	guarded.command("start", (ctx) =>
+		ctx.reply(GREETING, { reply_markup: chatKeyboard() }),
+	);
 	guarded.use(...handlers);
 
 	return bot;

@@ -1,11 +1,13 @@
-import { Composer, type Context } from "grammy";
+import { Composer, type Context, InlineKeyboard } from "grammy";
 import type { BotLogger } from "../bot/create-bot.js";
 import { describeError } from "../bot/describe-error.js";
 import type { Pack } from "../config/env.js";
 import { formatCredits } from "../credits/format-credits.js";
 import type { CreditLedger } from "../credits/ledger.js";
+import { messages } from "../messages/catalog.js";
 
 const STARS_CURRENCY = "XTR";
+const TOP_UP_DATA = /^topup:\d+$/;
 
 export const PRIVATE_ONLY_MESSAGE = "Please top up in a private chat with me.";
 export const ALREADY_CREDITED_MESSAGE =
@@ -16,6 +18,8 @@ export const CREDITING_FAILED_MESSAGE =
 	"Your payment was received but crediting failed. Please contact support with /paysupport.";
 const DECLINED_ORDER_MESSAGE =
 	"This credit pack is no longer available. Please send /buy again.";
+
+const topUpData = (credits: bigint): string => `topup:${credits}`;
 
 export const invoicePayload = (credits: bigint): string => `pack:${credits}`;
 
@@ -49,7 +53,7 @@ export const createPaymentHandlers = ({
 }): {
 	readonly updates: Composer<Context>;
 	readonly commands: Composer<Context>;
-	readonly sendInvoices: (ctx: Context) => Promise<void>;
+	readonly sendTopUpMenu: (ctx: Context) => Promise<void>;
 } => {
 	const packFor = (order: Order): Pack | undefined =>
 		order.currency === STARS_CURRENCY
@@ -110,28 +114,58 @@ export const createPaymentHandlers = ({
 
 	const commands = new Composer<Context>();
 
-	const sendInvoices = async (ctx: Context): Promise<void> => {
+	const sendInvoice = async (ctx: Context, pack: Pack): Promise<void> => {
+		const label = `${formatCredits(pack.credits)} credits`;
+		await ctx.replyWithInvoice(
+			label,
+			`Top up ${formatCredits(pack.credits)} credits of balance. Each answer spends its real cost from it.`,
+			invoicePayload(pack.credits),
+			STARS_CURRENCY,
+			[{ label, amount: pack.stars }],
+			{ provider_token: "" },
+		);
+	};
+
+	const sendTopUpMenu = async (ctx: Context): Promise<void> => {
 		if (ctx.chat?.type !== "private") {
 			await ctx.reply(PRIVATE_ONLY_MESSAGE);
 			return;
 		}
-		for (const pack of packs) {
-			const label = `${formatCredits(pack.credits)} credits`;
-			await ctx.replyWithInvoice(
-				label,
-				`Top up ${formatCredits(pack.credits)} credits of balance. Each answer spends its real cost from it.`,
-				invoicePayload(pack.credits),
-				STARS_CURRENCY,
-				[{ label, amount: pack.stars }],
-				{ provider_token: "" },
-			);
-		}
+		await ctx.reply(messages.topUp.choose, {
+			reply_markup: InlineKeyboard.from(
+				packs.map((pack) => [
+					InlineKeyboard.text(
+						messages.topUp.button({
+							credits: formatCredits(pack.credits),
+							stars: pack.stars,
+						}),
+						topUpData(pack.credits),
+					),
+				]),
+			),
+		});
 	};
 
-	commands.command("buy", sendInvoices);
+	commands.command("buy", sendTopUpMenu);
+	commands.hears(messages.buttons.topUp, sendTopUpMenu);
+
+	commands.callbackQuery(TOP_UP_DATA, async (ctx) => {
+		const pack = packs.find(
+			(candidate) => topUpData(candidate.credits) === ctx.callbackQuery.data,
+		);
+		if (!pack) {
+			await ctx.answerCallbackQuery({
+				text: DECLINED_ORDER_MESSAGE,
+				show_alert: true,
+			});
+			return;
+		}
+		await ctx.answerCallbackQuery();
+		await sendInvoice(ctx, pack);
+	});
 
 	commands.command("paysupport", (ctx) => ctx.reply(paySupportText));
 	commands.command("terms", (ctx) => ctx.reply(termsText));
 
-	return { updates, commands, sendInvoices };
+	return { updates, commands, sendTopUpMenu };
 };

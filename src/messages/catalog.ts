@@ -9,7 +9,38 @@ export const escapeHtml = (text: string): string =>
 const modelName = (model: string): string =>
 	escapeHtml(MODEL_NAMES.get(model) ?? model);
 
+const COMMANDS = [
+	{ command: "start", description: "Show this message" },
+	{ command: "buy", description: "Top up credits with Telegram Stars" },
+	{ command: "account", description: "Show your plan and balance" },
+	{ command: "clear", description: "Forget the conversation so far" },
+	{ command: "terms", description: "How it works" },
+] as const;
+
 export const messages = {
+	commands: COMMANDS,
+	greeting: [
+		"Hello! Send me a message and I will reply.",
+		"",
+		"Commands:",
+		...COMMANDS.map(
+			({ command, description }) => `/${command} - ${description}`,
+		),
+	].join("\n"),
+	buttons: {
+		account: "👤 Account",
+		topUp: "⭐ Top up",
+	},
+	topUp: {
+		choose: "Choose a top-up:",
+		button: ({
+			credits,
+			stars,
+		}: {
+			readonly credits: string;
+			readonly stars: number;
+		}): string => `${credits} credits — ⭐${stars}`,
+	},
 	status: {
 		unlimited: "You have unlimited requests.",
 		payAsYouGo: ({

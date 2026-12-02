@@ -187,6 +187,17 @@ Owner decisions, 2026-12-01. Builds on the credits unit switch above.
 - **"Resets in".** Time to the weekly reset is shown as days and hours ("3d 4h"), hours and minutes ("4h 12m"), minutes, or "less than a minute"; parts are rounded down and a zero part is left out. The clock is injected (`clock` on the chat handlers), not `Date.now()` in the logic.
 - **Not built:** a "balance used up" note after the request that empties the balance, and a low-balance warning. OPEN: say if you want them.
 
+## Top-up menu, persistent keyboard, command menu
+
+Touches the purchase flow (payments): label `needs-human-review`. Owner request, 2026-12-01. Docs read 2026-12-01: https://core.telegram.org/bots/api (`ReplyKeyboardMarkup` `is_persistent` / `resize_keyboard`, `setMyCommands` / `BotCommand`, `setChatMenuButton` / `MenuButtonCommands`, `createInvoiceLink`).
+
+- **One top-up message.** `/buy`, the "⭐ Top up" button and the out-of-credits refusal now send a single message ("Choose a top-up:") with an inline keyboard of one button per pack, one per row: "5,000 credits — ⭐120", callback data `topup:<credits>`. A Telegram invoice is one message per `sendInvoice`, so three payment buttons cannot live in one message; pressing a pack button answers the callback and sends the invoice for that pack (same invoice, payload `pack:<credits>`, pre-checkout and grant as before). A button for a pack that is no longer configured answers with an alert ("no longer available, send /buy again") and sends nothing. Callback data that is not exactly `topup:<digits>` is ignored. Still private chats only.
+- **Not used: `createInvoiceLink`.** It returns a link, and a URL button with an invoice link would open the payment sheet in one tap, but the Bot API page and the payments pages do not say that an invoice link works as an inline URL button, so it was not relied on. OPEN: if the owner wants one tap instead of two, test it on the Telegram test environment first.
+- **Persistent keyboard.** `/start` replies with a reply keyboard "👤 Account" / "⭐ Top up" (`is_persistent`, `resize_keyboard`). Pressing a button sends its label as a message, which the bot treats exactly like `/account` and `/buy` (whole-message match only). A chat that has not sent `/start` since this change does not have the keyboard yet.
+- **Command menu.** On start-up the bot calls `setMyCommands` (start, buy, account, clear, terms) and `setChatMenuButton` with the `commands` menu button, so the menu button left of the input lists them. A failure is logged and polling still starts. The same list builds the `/start` text, so they cannot drift.
+- **`/paysupport` is not listed** (owner request) but the command still works: it is the support contact for payments, which Telegram requires for a bot that takes payments. OPEN: confirm that against https://core.telegram.org/bots/payments before going live.
+- Strings for these features (button labels, menu text, command descriptions, greeting) are in `src/messages/catalog.ts`; older texts (invoice title and description, private-chat notice, payment confirmations) are still inline.
+
 ### Reserving credits before a paid request (review fix, owner decision 2026-12-01)
 
 A review found a check-then-act race: the route was chosen from `balance > 0`, so N simultaneous messages from a user with a tiny balance all ran on the paid model and the shortfall was multiplied by N. Now credits are held before the call.

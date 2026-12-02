@@ -1,4 +1,4 @@
-import { Composer, type Context } from "grammy";
+import { Composer, type Context, type Filter } from "grammy";
 import { messages } from "../messages/catalog.js";
 import type { ChatService, ReplyResult } from "./chat-service.js";
 import { splitMessage } from "./split-message.js";
@@ -51,7 +51,7 @@ export const createChatHandlers = ({
 		await ctx.reply(CLEARED_MESSAGE);
 	});
 
-	texts.command("account", async (ctx) => {
+	const showAccount = async (ctx: Filter<Context, "message:text">) => {
 		const usage = await chat.usage(ctx.from.id);
 		if (usage.kind === "unlimited") {
 			await ctx.reply(UNLIMITED_MESSAGE);
@@ -61,7 +61,10 @@ export const createChatHandlers = ({
 			statusMessage({ usage, now: clock(), paidModel, freeModel }),
 			{ parse_mode: "HTML" },
 		);
-	});
+	};
+
+	texts.command("account", showAccount);
+	texts.hears(messages.buttons.account, showAccount);
 
 	texts.use(async (ctx) => {
 		if (ctx.message.text.startsWith("/")) return;

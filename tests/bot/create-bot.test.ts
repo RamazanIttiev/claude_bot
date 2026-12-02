@@ -149,14 +149,26 @@ describe("bot access control", () => {
 				"Hello! Send me a message and I will reply.",
 				"",
 				"Commands:",
-				"/start - show this message",
-				"/buy - top up with Telegram Stars",
-				"/clear - forget the conversation so far",
-				"/account - show your plan and what is left",
-				"/terms - how it works",
-				"/paysupport - help with a payment",
+				"/start - Show this message",
+				"/buy - Top up credits with Telegram Stars",
+				"/account - Show your plan and balance",
+				"/clear - Forget the conversation so far",
+				"/terms - How it works",
 			].join("\n"),
 		);
+	});
+
+	it("keeps a persistent Account and Top up keyboard under the chat", async () => {
+		const { bot, sent } = await setup();
+
+		await bot.handleUpdate(startUpdate(USER));
+
+		const markup = sent[0]?.payload.reply_markup;
+		expect(typeof markup === "string" ? JSON.parse(markup) : markup).toEqual({
+			keyboard: [[{ text: "👤 Account" }, { text: "⭐ Top up" }]],
+			is_persistent: true,
+			resize_keyboard: true,
+		});
 	});
 
 	it("ignores updates that have no sender without consulting the rate limiter", async () => {

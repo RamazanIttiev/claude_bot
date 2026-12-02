@@ -33,6 +33,7 @@ import {
 } from "../quota/request-quota.js";
 import { createBot } from "./create-bot.js";
 import { describeError } from "./describe-error.js";
+import { registerMenu } from "./menu.js";
 import type { RateLimiter } from "./rate-limit.js";
 import {
 	createRedisRateLimiter,
@@ -56,7 +57,8 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 
 	constructor(@Inject(BOT) private readonly bot: Bot) {}
 
-	onApplicationBootstrap(): void {
+	async onApplicationBootstrap(): Promise<void> {
+		await registerMenu({ api: this.bot.api, logger: this.logger });
 		this.bot.start().catch((error: unknown) => {
 			this.logger.error("Long polling stopped", {
 				error: describeError(error),
@@ -192,7 +194,7 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 					handlers: [
 						createChatHandlers({
 							chat,
-							topUp: payments.sendInvoices,
+							topUp: payments.sendTopUpMenu,
 							clock: () => new Date(),
 							paidModel: config.paidModel,
 							freeModel: config.freeModel,
