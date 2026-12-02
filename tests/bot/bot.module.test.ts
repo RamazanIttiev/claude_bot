@@ -243,21 +243,21 @@ describe("BotModule", () => {
 			await moduleRef.close();
 		});
 
-		it("runs free requests on the free model, then paid requests on the paid model charged at real cost, then stops at zero balance", async () => {
+		it("runs paid requests on the paid model at real cost while the balance lasts, then free requests on the free model, then stops", async () => {
 			const { moduleRef, complete, dataSource, say, sent } = await open();
 			await seedBalance(dataSource, 8, 10_000);
 
-			await say(8, "free one");
-			await say(8, "free two");
 			await say(8, "paid one");
 			await say(8, "paid two");
-			await say(8, "no balance left");
+			await say(8, "free one");
+			await say(8, "free two");
+			await say(8, "nothing left");
 
 			expect(complete.mock.calls.map(([request]) => request.tier)).toEqual([
-				"free",
-				"free",
 				"paid",
 				"paid",
+				"free",
+				"free",
 			]);
 			expect(
 				(await usageRows(dataSource)).map(
@@ -270,18 +270,6 @@ describe("BotModule", () => {
 				),
 			).toEqual([
 				{
-					model: "claude-haiku-5-5",
-					tier: "free",
-					cost_credits: "350",
-					charged_credits: "0",
-				},
-				{
-					model: "claude-haiku-5-5",
-					tier: "free",
-					cost_credits: "350",
-					charged_credits: "0",
-				},
-				{
 					model: "claude-sonnet-5-5",
 					tier: "paid",
 					cost_credits: "7000",
@@ -293,6 +281,18 @@ describe("BotModule", () => {
 					cost_credits: "7000",
 					charged_credits: "3000",
 				},
+				{
+					model: "claude-haiku-5-5",
+					tier: "free",
+					cost_credits: "350",
+					charged_credits: "0",
+				},
+				{
+					model: "claude-haiku-5-5",
+					tier: "free",
+					cost_credits: "350",
+					charged_credits: "0",
+				},
 			]);
 			expect(sent.filter((call) => call.method === "sendInvoice")).toHaveLength(
 				1,
@@ -301,6 +301,61 @@ describe("BotModule", () => {
 				sent.filter((call) => call.method === "editMessageText").at(-1)?.payload
 					.text,
 			).toContain("your balance is empty");
+			expect((await balances(dataSource))[0]?.credits).toBe(0n);
+			await moduleRef.close();
+		});
+
+		it("answers /account with the plan each user is on, from the real balance and free allowance", async () => {
+			const { moduleRef, dataSource, sent, update } = await open();
+			const account = (userId: number, updateId: number) =>
+				update({
+					update_id: updateId,
+					message: {
+						message_id: 4,
+						date: 0,
+						chat: { id: userId, type: "private", first_name: "U" },
+						from: { id: userId, is_bot: false, first_name: "U" },
+						text: "/account",
+						entities: [{ type: "bot_command", offset: 0, length: 8 }],
+					},
+				});
+			await seedBalance(dataSource, 8, 5_000);
+
+			await account(8, 20);
+			await account(9, 21);
+
+			const [paid, free] = sent
+				.filter((call) => call.method === "sendMessage")
+				.map((call) => call.payload);
+			expect(paid).toMatchObject({
+				parse_mode: "HTML",
+				text: "Plan: Pay as you go\n💰 Balance: 5,000 credits\n🤖 Model: Claude Sonnet 5.5\n\nTop up: /buy",
+			});
+			expect(free).toMatchObject({ parse_mode: "HTML" });
+			expect(free?.text).toMatch(
+				/^Plan: Free\n📊 Free requests left this week: 2 of 2\nResets in .+\n💰 Balance: 0 credits\n🤖 Model: Claude Haiku 5\.5\n\nWant Claude Sonnet 5\.5\? Top up: \/buy$/,
+			);
+			await moduleRef.close();
+		});
+
+		it("lets only one of several simultaneous messages spend a tiny balance, so the shortfall is one answer, not one per message", async () => {
+			const { moduleRef, complete, dataSource, say } = await open();
+			await seedBalance(dataSource, 8, 100);
+
+			await Promise.all(["a", "b", "c", "d", "e"].map((text) => say(8, text)));
+
+			const tiers = complete.mock.calls.map(([request]) => request.tier);
+			expect(tiers.filter((tier) => tier === "paid")).toHaveLength(1);
+			expect(tiers.filter((tier) => tier === "free")).toHaveLength(2);
+			const rows = await usageRows(dataSource);
+			expect(
+				rows
+					.filter((row) => row.tier === "paid")
+					.map(({ cost_credits, charged_credits }) => [
+						cost_credits,
+						charged_credits,
+					]),
+			).toEqual([["7000", "100"]]);
 			expect((await balances(dataSource))[0]?.credits).toBe(0n);
 			await moduleRef.close();
 		});

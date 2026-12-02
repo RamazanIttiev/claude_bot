@@ -51,3 +51,19 @@ export const priceUsage = ({
 		BigInt(usage.cacheReadInputTokens) * BigInt(rates.cacheReadPerMillion);
 	return (upstream + TOKENS_PER_UNIT - 1n) / TOKENS_PER_UNIT;
 };
+
+export const holdFor = ({
+	rates,
+	inputChars,
+	maxOutputTokens,
+}: {
+	readonly rates: Rates;
+	readonly inputChars: number;
+	readonly maxOutputTokens: number;
+}): bigint => {
+	const inputRate = Math.max(rates.inputPerMillion, rates.cacheWritePerMillion);
+	const worstCase =
+		BigInt(inputChars) * BigInt(inputRate) +
+		BigInt(maxOutputTokens) * BigInt(rates.outputPerMillion);
+	return (worstCase + TOKENS_PER_UNIT - 1n) / TOKENS_PER_UNIT;
+};

@@ -214,8 +214,8 @@ describe("postgres credit ledger", () => {
 	});
 
 	it("keeps users apart", async () => {
+		await seed(2, 200);
 		await seed(1, 100);
-		await seed(2, 100);
 		const ledger = createPostgresLedger({ database: dataSource });
 
 		await ledger.recordUsage({
@@ -228,7 +228,7 @@ describe("postgres credit ledger", () => {
 		});
 
 		expect(await ledger.balanceOf(1)).toBe(70n);
-		expect(await ledger.balanceOf(2)).toBe(100n);
+		expect(await ledger.balanceOf(2)).toBe(200n);
 	});
 
 	it("serialises concurrent charges so the balance never goes below zero", async () => {
@@ -320,6 +320,18 @@ describe("payment grants", () => {
 		expect(await ledger.balanceOf(42)).toBe(1000n);
 	});
 
+	it("adds to the paying user's balance, not to another user's", async () => {
+		await seed(7, 500);
+		await seed(42, 250);
+		const ledger = createPostgresLedger({ database: dataSource });
+
+		const result = await ledger.grantPayment(grantInput({ credits: 750n }));
+
+		expect(result).toEqual({ kind: "granted", balance: 1000n });
+		expect(await ledger.balanceOf(42)).toBe(1000n);
+		expect(await ledger.balanceOf(7)).toBe(500n);
+	});
+
 	it("does not grant twice for the same Telegram payment charge id", async () => {
 		const ledger = createPostgresLedger({ database: dataSource });
 		await ledger.grantPayment(grantInput());
@@ -383,7 +395,6 @@ describe("credit migrations", () => {
 	it("can be reverted and applied again", async () => {
 		const runner = dataSource.createQueryRunner();
 		await dataSource.undoLastMigration();
-		await dataSource.undoLastMigration();
 		expect(await runner.hasTable("chat_messages")).toBe(false);
 		await dataSource.undoLastMigration();
 		expect(await runner.hasColumn("usage_log", "tier")).toBe(false);
@@ -417,47 +428,219 @@ describe("credit migrations", () => {
 	});
 });
 
-describe("credit unit migration", () => {
-	const amounts = async () => ({
-		balances: await dataSource.query(
-			"SELECT credits::text AS credits FROM balances ORDER BY user_id",
-		),
-		payments: await dataSource.query(
-			"SELECT credits::text AS credits FROM payments ORDER BY telegram_payment_charge_id",
-		),
-		usage: await dataSource.query(
-			"SELECT cost_credits::text AS cost, charged_credits::text AS charged FROM usage_log ORDER BY id",
-		),
+describe("reservations", () => {
+	const ledger = () => createPostgresLedger({ database: dataSource });
+
+	const balanceOfUser = (userId: number) => ledger().balanceOf(userId);
+
+	const updatedAt = async (userId: number): Promise<Date> => {
+		const [row] = await dataSource.query(
+			"SELECT updated_at FROM balances WHERE user_id = $1",
+			[userId],
+		);
+		return row.updated_at;
+	};
+
+	it("holds the worst-case cost out of the balance", async () => {
+		await seed(1, 1_000n);
+
+		const held = await ledger().reserve({ userId: 1, maxCost: 300n });
+
+		expect(held).toBe(300n);
+		expect(await balanceOfUser(1)).toBe(700n);
 	});
 
-	it("converts every stored amount from micro-USD to credits (100 micro-USD each) and back", async () => {
-		await dataSource.undoLastMigration();
-		await dataSource.query(
-			"INSERT INTO balances (user_id, credits) VALUES (1, 123456789), (2, 99)",
+	it("holds the whole balance when it is smaller than the worst case", async () => {
+		await seed(1, 100n);
+
+		const held = await ledger().reserve({ userId: 1, maxCost: 300n });
+
+		expect(held).toBe(100n);
+		expect(await balanceOfUser(1)).toBe(0n);
+	});
+
+	it.each([
+		["no balance row", undefined],
+		["an empty balance", 0n],
+	])("holds nothing for a user with %s", async (_name, credits) => {
+		if (credits !== undefined) await seed(1, credits);
+
+		const held = await ledger().reserve({ userId: 1, maxCost: 300n });
+
+		expect(held).toBe(0n);
+		expect(await balances(dataSource)).toEqual(
+			credits === undefined ? [] : [{ userId: 1, credits: 0n }],
 		);
-		await dataSource.query(
-			"INSERT INTO payments (telegram_payment_charge_id, user_id, stars, credits, payload) VALUES ('a', 1, 230, 996590, 'p'), ('b', 2, 1, 50, 'p')",
-		);
-		await dataSource.query(
-			"INSERT INTO usage_log (user_id, model, input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens, cost_credits, charged_credits) VALUES (1, 'm', 1, 1, 0, 0, 2550, 1999)",
+	});
+
+	it("never holds more than the balance when requests arrive at once", async () => {
+		await seed(1, 100n);
+
+		const held = await Promise.all(
+			Array.from({ length: 6 }, () =>
+				ledger().reserve({ userId: 1, maxCost: 60n }),
+			),
 		);
 
-		await dataSource.runMigrations();
+		expect(held.reduce((sum, amount) => sum + amount, 0n)).toBe(100n);
+		expect([...held].sort()).toEqual([0n, 0n, 0n, 0n, 100n - 60n, 60n].sort());
+		expect(await balanceOfUser(1)).toBe(0n);
+	});
 
-		expect(await amounts()).toEqual({
-			balances: [{ credits: "1234567" }, { credits: "0" }],
-			payments: [{ credits: "9965" }, { credits: "1" }],
-			usage: [{ cost: "25", charged: "19" }],
+	it("gives back what a cheaper request did not use and logs the real cost", async () => {
+		await seed(1, 1_000n);
+		const reserved = await ledger().reserve({ userId: 1, maxCost: 300n });
+
+		const result = await ledger().settle({
+			userId: 1,
+			reserved,
+			model: "m",
+			usage: usage(),
+			cost: 120n,
 		});
 
-		await dataSource.undoLastMigration();
+		expect(result).toEqual({ charged: 120n });
+		expect(await balanceOfUser(1)).toBe(880n);
+		expect(
+			(await logRows()).map((row) => [
+				row.cost_credits,
+				row.charged_credits,
+				row.tier,
+			]),
+		).toEqual([["120", "120", "paid"]]);
+	});
 
-		expect(await amounts()).toEqual({
-			balances: [{ credits: "123456700" }, { credits: "0" }],
-			payments: [{ credits: "996500" }, { credits: "100" }],
-			usage: [{ cost: "2500", charged: "1900" }],
+	it("charges exactly the hold when the cost equals it", async () => {
+		await seed(1, 1_000n);
+		const reserved = await ledger().reserve({ userId: 1, maxCost: 300n });
+
+		const result = await ledger().settle({
+			userId: 1,
+			reserved,
+			model: "m",
+			usage: usage(),
+			cost: 300n,
 		});
 
-		await dataSource.runMigrations();
+		expect(result).toEqual({ charged: 300n });
+		expect(await balanceOfUser(1)).toBe(700n);
+	});
+
+	it("takes the extra from the rest of the balance when the cost is above the hold", async () => {
+		await seed(1, 1_000n);
+		const reserved = await ledger().reserve({ userId: 1, maxCost: 300n });
+
+		const result = await ledger().settle({
+			userId: 1,
+			reserved,
+			model: "m",
+			usage: usage(),
+			cost: 450n,
+		});
+
+		expect(result).toEqual({ charged: 450n });
+		expect(await balanceOfUser(1)).toBe(550n);
+	});
+
+	it("takes only what is left and logs the full cost when the balance cannot cover it", async () => {
+		await seed(1, 100n);
+		const reserved = await ledger().reserve({ userId: 1, maxCost: 300n });
+
+		const result = await ledger().settle({
+			userId: 1,
+			reserved,
+			model: "m",
+			usage: usage(),
+			cost: 450n,
+		});
+
+		expect(result).toEqual({ charged: 100n });
+		expect(await balanceOfUser(1)).toBe(0n);
+		expect(
+			(await logRows()).map((row) => [row.cost_credits, row.charged_credits]),
+		).toEqual([["450", "100"]]);
+	});
+
+	it("hands a released hold back to the balance", async () => {
+		await seed(1, 1_000n);
+		const reserved = await ledger().reserve({ userId: 1, maxCost: 300n });
+
+		await ledger().release({ userId: 1, reserved });
+
+		expect(await balanceOfUser(1)).toBe(1_000n);
+		expect(await logRows()).toEqual([]);
+	});
+
+	it("leaves another user's balance alone when holding", async () => {
+		await seed(2, 500n);
+		await seed(1, 1_000n);
+
+		await ledger().reserve({ userId: 1, maxCost: 300n });
+
+		expect(await balanceOfUser(1)).toBe(700n);
+		expect(await balanceOfUser(2)).toBe(500n);
+	});
+
+	it("leaves another user's balance alone when settling", async () => {
+		await seed(2, 500n);
+		await seed(1, 1_000n);
+		const reserved = await ledger().reserve({ userId: 1, maxCost: 300n });
+
+		await ledger().settle({
+			userId: 1,
+			reserved,
+			model: "m",
+			usage: usage(),
+			cost: 100n,
+		});
+
+		expect(await balanceOfUser(1)).toBe(900n);
+		expect(await balanceOfUser(2)).toBe(500n);
+	});
+
+	it("leaves another user's balance alone when releasing", async () => {
+		await seed(2, 500n);
+		await seed(1, 1_000n);
+		const reserved = await ledger().reserve({ userId: 1, maxCost: 300n });
+
+		await ledger().release({ userId: 1, reserved });
+
+		expect(await balanceOfUser(1)).toBe(1_000n);
+		expect(await balanceOfUser(2)).toBe(500n);
+	});
+
+	it("does not rewrite a balance that holds nothing", async () => {
+		await seed(1, 0n);
+		const before = await updatedAt(1);
+
+		await ledger().reserve({ userId: 1, maxCost: 300n });
+
+		expect(await updatedAt(1)).toEqual(before);
+	});
+
+	it("does not rewrite a balance when the cost equals the hold", async () => {
+		await seed(1, 1_000n);
+		const reserved = await ledger().reserve({ userId: 1, maxCost: 300n });
+		const before = await updatedAt(1);
+
+		await ledger().settle({
+			userId: 1,
+			reserved,
+			model: "m",
+			usage: usage(),
+			cost: 300n,
+		});
+
+		expect(await updatedAt(1)).toEqual(before);
+	});
+
+	it("keeps users' holds apart", async () => {
+		await seed(1, 500n);
+		await seed(2, 500n);
+
+		await ledger().reserve({ userId: 1, maxCost: 200n });
+
+		expect(await balanceOfUser(1)).toBe(300n);
+		expect(await balanceOfUser(2)).toBe(500n);
 	});
 });

@@ -88,6 +88,7 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 						free: { model: config.freeModel, rates: config.freeRates },
 					},
 					ownerIds: unlimitedOwners(config),
+					maxOutputTokens: config.maxOutputTokens,
 				}),
 		},
 		{
@@ -152,6 +153,7 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 					history,
 					quota,
 					balances: ledger,
+					logger: new Logger("Chat"),
 					ownerIds: unlimitedOwners(config),
 					clock: () => new Date(),
 					systemPrompt: config.systemPrompt,
@@ -191,6 +193,9 @@ class BotLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
 						createChatHandlers({
 							chat,
 							topUp: payments.sendInvoices,
+							clock: () => new Date(),
+							paidModel: config.paidModel,
+							freeModel: config.freeModel,
 						}),
 					],
 				}),

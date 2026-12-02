@@ -1,4 +1,6 @@
 import { isOwner } from "../bot/access.js";
+import type { BotLogger } from "../bot/create-bot.js";
+import { describeError } from "../bot/describe-error.js";
 import type {
 	ChatMessage,
 	ClaudeClient,
@@ -47,6 +49,7 @@ export const createChatService = ({
 	history,
 	quota,
 	balances,
+	logger,
 	ownerIds,
 	clock,
 	systemPrompt,
@@ -55,10 +58,11 @@ export const createChatService = ({
 	freeHistoryMaxMessages,
 }: {
 	readonly claude: ClaudeClient;
-	readonly billing: Pick<Billing, "record">;
+	readonly billing: Pick<Billing, "record" | "reserve" | "settle" | "release">;
 	readonly history: HistoryStore;
 	readonly quota: RequestQuota;
 	readonly balances: Pick<CreditLedger, "balanceOf">;
+	readonly logger: BotLogger;
 	readonly ownerIds: readonly number[];
 	readonly clock: () => Date;
 	readonly systemPrompt: string;
@@ -66,43 +70,102 @@ export const createChatService = ({
 	readonly historyMaxMessages: number;
 	readonly freeHistoryMaxMessages: number;
 }): ChatService => {
-	const tierFor = async (
-		userId: number,
-	): Promise<
-		| { readonly kind: "run"; readonly tier: Tier }
-		| Extract<ReplyResult, { kind: "top_up_needed" }>
-	> => {
-		if (isOwner({ ownerIds, userId })) return { kind: "run", tier: "paid" };
+	type Route =
+		| {
+				readonly tier: Tier;
+				readonly reserved: bigint;
+				readonly messages: readonly ChatMessage[];
+		  }
+		| Extract<ReplyResult, { kind: "top_up_needed" }>;
+
+	const routeFor = async ({
+		userId,
+		conversation,
+	}: {
+		readonly userId: number;
+		readonly conversation: readonly ChatMessage[];
+	}): Promise<Route> => {
+		const paidMessages = recentFromUser(conversation, historyMaxMessages);
+		if (isOwner({ ownerIds, userId }))
+			return { tier: "paid", reserved: 0n, messages: paidMessages };
+		const reserved = await billing.reserve({
+			userId,
+			inputChars: paidMessages.reduce(
+				(total, message) => total + message.content.length,
+				systemPrompt.length,
+			),
+		});
+		if (reserved > 0n)
+			return { tier: "paid", reserved, messages: paidMessages };
 		const { allowed, ...window } = await quota.tryConsume({
 			userId,
 			now: clock(),
 		});
-		if (allowed) return { kind: "run", tier: "free" };
-		if ((await balances.balanceOf(userId)) > 0n)
-			return { kind: "run", tier: "paid" };
-		return { kind: "top_up_needed", ...window };
+		if (!allowed) return { kind: "top_up_needed", ...window };
+		return {
+			tier: "free",
+			reserved: 0n,
+			messages: recentFromUser(conversation, freeHistoryMaxMessages),
+		};
 	};
+
+	const bill = ({
+		userId,
+		usage,
+		tier,
+		reserved,
+	}: {
+		readonly userId: number;
+		readonly usage: Usage;
+		readonly tier: Tier;
+		readonly reserved: bigint;
+	}): Promise<void> =>
+		reserved > 0n
+			? billing.settle({ userId, usage, reserved })
+			: billing.record({ userId, usage, tier });
+
+	const giveBack = async ({
+		userId,
+		reserved,
+	}: {
+		readonly userId: number;
+		readonly reserved: bigint;
+	}): Promise<void> => {
+		if (reserved === 0n) return;
+		await billing.release({ userId, reserved }).catch((error: unknown) => {
+			logger.error("Giving back a held reservation failed", {
+				userId,
+				reserved: String(reserved),
+				error: describeError(error),
+			});
+		});
+	};
+
 	return {
 		reply: async ({ userId, text }) => {
 			if (text.length > maxInputChars)
 				return { kind: "too_long", maxChars: maxInputChars };
-			const route = await tierFor(userId);
-			if (route.kind === "top_up_needed") return route;
-			const { tier } = route;
 			const question: ChatMessage = { role: "user", content: text };
-			const stored = await history.load(userId);
-			const completion = await claude.complete({
-				tier: tier,
-				system: systemPrompt,
-				messages: recentFromUser(
-					[...stored, question],
-					tier === "free" ? freeHistoryMaxMessages : historyMaxMessages,
-				),
+			const route = await routeFor({
+				userId,
+				conversation: [...(await history.load(userId)), question],
 			});
-			await billing.record({
+			if ("kind" in route) return route;
+			const { tier, reserved, messages } = route;
+			const completion = await claude
+				.complete({ tier, system: systemPrompt, messages })
+				.catch(async (error: unknown) => {
+					await giveBack({ userId, reserved });
+					throw error;
+				});
+			await bill({
 				userId,
 				usage: completion.usage,
-				tier: tier,
+				tier,
+				reserved,
+			}).catch(async (error: unknown) => {
+				await giveBack({ userId, reserved });
+				throw error;
 			});
 			if (completion.stopReason === "refusal" || completion.text === "")
 				return { kind: "declined" };

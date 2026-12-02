@@ -1,7 +1,8 @@
 import { Composer, type Context } from "grammy";
-import { formatCredits } from "../credits/format-credits.js";
+import { messages } from "../messages/catalog.js";
 import type { ChatService, ReplyResult } from "./chat-service.js";
 import { splitMessage } from "./split-message.js";
+import { statusMessage } from "./status-message.js";
 
 export const CLEARED_MESSAGE = "Conversation cleared.";
 export const DECLINED_MESSAGE = "I can't help with that request.";
@@ -19,27 +20,7 @@ export const topUpNeededMessage = ({
 }): string =>
 	`You have used all ${limit} free requests for this week and your balance is empty. Choose a top-up below to continue. Free requests renew on ${resetsAt.toISOString().slice(0, 10)} at 00:00 UTC.`;
 
-export const UNLIMITED_MESSAGE = "You have unlimited requests.";
-
-export const usageMessage = ({
-	used,
-	limit,
-	resetsAt,
-	balance,
-}: {
-	readonly used: number;
-	readonly limit: number;
-	readonly resetsAt: Date;
-	readonly balance: bigint;
-}): string =>
-	`Free requests: ${used}/${limit} this week (resets on ${resetsAt.toISOString().slice(0, 10)} at 00:00 UTC)\nBalance: ${formatCredits(balance)} credits`;
-
-export const balanceMessage = ({
-	balance,
-}: {
-	readonly balance: bigint;
-}): string =>
-	`Balance: ${formatCredits(balance)} credits${balance === 0n ? "\nSend /buy to top up." : ""}`;
+export const UNLIMITED_MESSAGE = messages.status.unlimited;
 
 const textOf = (result: ReplyResult): string => {
 	if (result.kind === "too_long") return tooLongMessage(result.maxChars);
@@ -51,9 +32,15 @@ const textOf = (result: ReplyResult): string => {
 export const createChatHandlers = ({
 	chat,
 	topUp,
+	clock,
+	paidModel,
+	freeModel,
 }: {
 	readonly chat: ChatService;
 	readonly topUp: (ctx: Context) => Promise<void>;
+	readonly clock: () => Date;
+	readonly paidModel: string;
+	readonly freeModel: string;
 }): Composer<Context> => {
 	const composer = new Composer<Context>();
 
@@ -64,17 +51,15 @@ export const createChatHandlers = ({
 		await ctx.reply(CLEARED_MESSAGE);
 	});
 
-	texts.command("usage", async (ctx) => {
-		const result = await chat.usage(ctx.from.id);
+	texts.command("account", async (ctx) => {
+		const usage = await chat.usage(ctx.from.id);
+		if (usage.kind === "unlimited") {
+			await ctx.reply(UNLIMITED_MESSAGE);
+			return;
+		}
 		await ctx.reply(
-			result.kind === "unlimited" ? UNLIMITED_MESSAGE : usageMessage(result),
-		);
-	});
-
-	texts.command("balance", async (ctx) => {
-		const result = await chat.usage(ctx.from.id);
-		await ctx.reply(
-			result.kind === "unlimited" ? UNLIMITED_MESSAGE : balanceMessage(result),
+			statusMessage({ usage, now: clock(), paidModel, freeModel }),
+			{ parse_mode: "HTML" },
 		);
 	});
 
