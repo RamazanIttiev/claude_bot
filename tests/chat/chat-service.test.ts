@@ -46,6 +46,8 @@ const setup = ({
 	historyMaxMessages = 4,
 	reply = completion(),
 	recordFails = false,
+	reserved = 0n,
+	settleFails = false,
 	quotaResult = allowed,
 	ownerIds = [],
 	balance = 0n,
@@ -55,6 +57,8 @@ const setup = ({
 	historyMaxMessages?: number;
 	reply?: Completion;
 	recordFails?: boolean;
+	reserved?: bigint;
+	settleFails?: boolean;
 	quotaResult?: QuotaResult;
 	ownerIds?: readonly number[];
 	balance?: bigint;
@@ -65,6 +69,12 @@ const setup = ({
 	const record = vi.fn<Billing["record"]>(async () => {
 		if (recordFails) throw new Error("ledger down");
 	});
+	const reserve = vi.fn<Billing["reserve"]>(async () => reserved);
+	const settle = vi.fn<Billing["settle"]>(async () => {
+		if (settleFails) throw new Error("ledger down");
+	});
+	const release = vi.fn<Billing["release"]>(async () => {});
+	const logger = { error: vi.fn() };
 	const tryConsume = vi.fn<RequestQuota["tryConsume"]>(async () => quotaResult);
 	const usage = vi.fn<RequestQuota["usage"]>(async () => ({
 		used: 4,
@@ -74,10 +84,11 @@ const setup = ({
 	const balanceOf = vi.fn<CreditLedger["balanceOf"]>(async () => balance);
 	const chat = createChatService({
 		claude: { complete },
-		billing: { record },
+		billing: { record, reserve, settle, release },
 		history,
 		quota: { tryConsume, usage },
 		balances: { balanceOf },
+		logger,
 		ownerIds,
 		clock: () => NOW,
 		systemPrompt: "SYS",
@@ -95,6 +106,10 @@ const setup = ({
 		history,
 		complete,
 		record,
+		reserve,
+		settle,
+		release,
+		logger,
 		tryConsume,
 		usage,
 		balanceOf,
@@ -196,28 +211,39 @@ describe("chat service", () => {
 	});
 
 	describe("routing", () => {
-		it("serves a user with a positive balance on the paid tier without using a free request", async () => {
-			const { chat, lastRequest, tryConsume, balanceOf, record } = setup({
-				balance: 5n,
-			});
+		it("serves a user whose balance could be held on the paid tier without using a free request", async () => {
+			const {
+				chat,
+				lastRequest,
+				tryConsume,
+				balanceOf,
+				record,
+				reserve,
+				settle,
+			} = setup({ reserved: 50n });
 
 			const result = await chat.reply({ userId: 1, text: "hi" });
 
 			expect(result.kind).toBe("reply");
-			expect(balanceOf).toHaveBeenCalledExactlyOnceWith(1);
+			expect(reserve).toHaveBeenCalledExactlyOnceWith({
+				userId: 1,
+				inputChars: 5,
+			});
+			expect(balanceOf).not.toHaveBeenCalled();
 			expect(tryConsume).not.toHaveBeenCalled();
 			expect(lastRequest().tier).toBe("paid");
-			expect(record).toHaveBeenCalledExactlyOnceWith({
+			expect(settle).toHaveBeenCalledExactlyOnceWith({
 				userId: 1,
 				usage: completion().usage,
-				tier: "paid",
+				reserved: 50n,
 			});
+			expect(record).not.toHaveBeenCalled();
 		});
 
 		it("keeps paying from the balance while the free allowance is used up", async () => {
 			const { chat, lastRequest, tryConsume } = setup({
 				quotaResult: exhausted,
-				balance: 1n,
+				reserved: 1n,
 			});
 
 			await chat.reply({ userId: 1, text: "hi" });
@@ -226,11 +252,14 @@ describe("chat service", () => {
 			expect(tryConsume).not.toHaveBeenCalled();
 		});
 
-		it("serves a user with an empty balance inside the free allowance on the free tier", async () => {
-			const { chat, lastRequest, tryConsume, record } = setup({ balance: 0n });
+		it("serves a user with nothing to hold inside the free allowance on the free tier", async () => {
+			const { chat, lastRequest, tryConsume, record, reserve, settle } = setup({
+				reserved: 0n,
+			});
 
 			await chat.reply({ userId: 1, text: "hi" });
 
+			expect(reserve).toHaveBeenCalledOnce();
 			expect(tryConsume).toHaveBeenCalledExactlyOnceWith({
 				userId: 1,
 				now: NOW,
@@ -241,6 +270,7 @@ describe("chat service", () => {
 				usage: completion().usage,
 				tier: "free",
 			});
+			expect(settle).not.toHaveBeenCalled();
 		});
 
 		it("never runs a request when the balance is zero", async () => {
@@ -262,15 +292,28 @@ describe("chat service", () => {
 		});
 
 		it("runs an owner on the paid tier without counting or checking the balance", async () => {
-			const { chat, lastRequest, tryConsume, balanceOf } = setup({
-				ownerIds: [9],
-			});
+			const {
+				chat,
+				lastRequest,
+				tryConsume,
+				balanceOf,
+				reserve,
+				record,
+				settle,
+			} = setup({ ownerIds: [9] });
 
 			await chat.reply({ userId: 9, text: "hi" });
 
 			expect(lastRequest().tier).toBe("paid");
 			expect(tryConsume).not.toHaveBeenCalled();
 			expect(balanceOf).not.toHaveBeenCalled();
+			expect(reserve).not.toHaveBeenCalled();
+			expect(settle).not.toHaveBeenCalled();
+			expect(record).toHaveBeenCalledExactlyOnceWith({
+				userId: 9,
+				usage: completion().usage,
+				tier: "paid",
+			});
 		});
 
 		it("sends a short history on the free tier and the long one on the paid tier", async () => {
@@ -278,7 +321,7 @@ describe("chat service", () => {
 			const paid = setup({
 				historyMaxMessages: 4,
 				freeHistoryMaxMessages: 1,
-				balance: 10n,
+				reserved: 10n,
 			});
 			for (const { chat } of [free, paid]) {
 				await chat.reply({ userId: 1, text: "q1" });
@@ -483,14 +526,162 @@ describe("chat service", () => {
 			expect(await history.load(5)).toEqual([]);
 		});
 
+		it("holds credits before calling Claude and settles the real usage after", async () => {
+			const { chat, complete, reserve, settle } = setup({ reserved: 50n });
+
+			await chat.reply({ userId: 1, text: "hi" });
+
+			expect(reserve.mock.invocationCallOrder[0]).toBeLessThan(
+				complete.mock.invocationCallOrder[0] ?? 0,
+			);
+			expect(complete.mock.invocationCallOrder[0]).toBeLessThan(
+				settle.mock.invocationCallOrder[0] ?? 0,
+			);
+		});
+
+		it("settles a refused request too, which Claude still processed", async () => {
+			const { chat, settle, release } = setup({
+				reserved: 50n,
+				reply: completion({ stopReason: "refusal", text: "" }),
+			});
+
+			await chat.reply({ userId: 1, text: "hi" });
+
+			expect(settle).toHaveBeenCalledOnce();
+			expect(release).not.toHaveBeenCalled();
+		});
+
+		it("gives the held credits back and stores nothing when Claude fails", async () => {
+			const { chat, complete, settle, release, history } = setup({
+				reserved: 50n,
+			});
+			complete.mockRejectedValueOnce(new Error("upstream"));
+
+			await expect(chat.reply({ userId: 1, text: "hi" })).rejects.toThrowError(
+				"upstream",
+			);
+
+			expect(release).toHaveBeenCalledExactlyOnceWith({
+				userId: 1,
+				reserved: 50n,
+			});
+			expect(settle).not.toHaveBeenCalled();
+			expect(await history.load(1)).toEqual([]);
+		});
+
+		it("gives the held credits back when settling fails, and still reports the settle error", async () => {
+			const { chat, settle, release, history } = setup({
+				reserved: 50n,
+				settleFails: true,
+			});
+
+			await expect(chat.reply({ userId: 1, text: "hi" })).rejects.toThrowError(
+				"ledger down",
+			);
+
+			expect(settle).toHaveBeenCalledOnce();
+			expect(release).toHaveBeenCalledExactlyOnceWith({
+				userId: 1,
+				reserved: 50n,
+			});
+			expect(await history.load(1)).toEqual([]);
+		});
+
+		it.each([
+			["Claude fails", "upstream"],
+			["settling fails", "ledger down"],
+		])(
+			"logs a hold that cannot be given back when %s, and still reports the original error",
+			async (failure, message) => {
+				const { chat, complete, release, logger } = setup({
+					reserved: 50n,
+					settleFails: failure === "settling fails",
+				});
+				if (failure === "Claude fails")
+					complete.mockRejectedValueOnce(new Error("upstream"));
+				release.mockRejectedValueOnce(new Error("release down"));
+
+				await expect(
+					chat.reply({ userId: 1, text: "hi" }),
+				).rejects.toThrowError(message);
+
+				expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+					"Giving back a held reservation failed",
+					{
+						userId: 1,
+						reserved: "50",
+						error: expect.stringContaining("release down"),
+					},
+				);
+			},
+		);
+
+		it("does not release anything when nothing was held", async () => {
+			const { chat, complete, release } = setup();
+			complete.mockRejectedValueOnce(new Error("upstream"));
+
+			await expect(chat.reply({ userId: 1, text: "hi" })).rejects.toThrowError(
+				"upstream",
+			);
+
+			expect(release).not.toHaveBeenCalled();
+		});
+
+		it("holds nothing for a message that is too long", async () => {
+			const { chat, reserve } = setup({ maxInputChars: 1, reserved: 50n });
+
+			await chat.reply({ userId: 1, text: "too long" });
+
+			expect(reserve).not.toHaveBeenCalled();
+		});
+
+		it("sizes the hold from the system prompt and every message that will be sent", async () => {
+			const { chat, reserve } = setup({
+				reserved: 50n,
+				historyMaxMessages: 4,
+			});
+
+			await chat.reply({ userId: 1, text: "q1" });
+			await chat.reply({ userId: 1, text: "q2" });
+
+			expect(reserve.mock.calls.map(([input]) => input.inputChars)).toEqual([
+				5, 13,
+			]);
+		});
+
+		it("sizes the hold from the history actually sent after the cap", async () => {
+			const { chat, reserve } = setup({
+				reserved: 50n,
+				historyMaxMessages: 1,
+			});
+
+			await chat.reply({ userId: 1, text: "q1" });
+			await chat.reply({ userId: 1, text: "q2" });
+
+			expect(reserve.mock.calls.map(([input]) => input.inputChars)).toEqual([
+				5, 5,
+			]);
+		});
+
+		it("does not store the exchange or return the reply when settling fails", async () => {
+			const { chat, history } = setup({ reserved: 50n, settleFails: true });
+
+			await expect(chat.reply({ userId: 1, text: "hi" })).rejects.toThrowError(
+				"ledger down",
+			);
+
+			expect(await history.load(1)).toEqual([]);
+		});
+
 		it("does not store the exchange or return the reply when billing fails", async () => {
-			const { chat, history } = setup({ recordFails: true });
+			const { chat, history, release } = setup({ recordFails: true });
 
 			await expect(chat.reply({ userId: 5, text: "hi" })).rejects.toThrowError(
 				"ledger down",
 			);
 
 			expect(await history.load(5)).toEqual([]);
+			expect(release).not.toHaveBeenCalled();
 		});
 	});
 });

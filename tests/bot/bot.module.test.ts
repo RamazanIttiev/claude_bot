@@ -401,6 +401,28 @@ describe("BotModule", () => {
 			await moduleRef.close();
 		});
 
+		it("lets only one of several simultaneous messages spend a tiny balance, so the shortfall is one answer, not one per message", async () => {
+			const { moduleRef, complete, dataSource, say } = await open();
+			await seedBalance(dataSource, 8, 100);
+
+			await Promise.all(["a", "b", "c", "d", "e"].map((text) => say(8, text)));
+
+			const tiers = complete.mock.calls.map(([request]) => request.tier);
+			expect(tiers.filter((tier) => tier === "paid")).toHaveLength(1);
+			expect(tiers.filter((tier) => tier === "free")).toHaveLength(2);
+			const rows = await usageRows(dataSource);
+			expect(
+				rows
+					.filter((row) => row.tier === "paid")
+					.map(({ cost_credits, charged_credits }) => [
+						cost_credits,
+						charged_credits,
+					]),
+			).toEqual([["7000", "100"]]);
+			expect((await balances(dataSource))[0]?.credits).toBe(0n);
+			await moduleRef.close();
+		});
+
 		it("treats an owner like any user when owners are not unlimited", async () => {
 			const { moduleRef, complete, say } = await open({
 				ownersUnlimited: false,
