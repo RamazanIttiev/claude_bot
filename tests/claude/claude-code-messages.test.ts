@@ -31,6 +31,7 @@ const params = {
 	model: "claude-sonnet-5-5",
 	max_tokens: 10,
 	system: "SYS",
+	output_config: { effort: "low" as const },
 	messages: [
 		{ role: "user" as const, content: "ping" },
 		{ role: "assistant" as const, content: "pong" },
@@ -50,6 +51,157 @@ const create = (
 	}).create(params);
 
 describe("createClaudeCodeMessages", () => {
+	describe("streaming", () => {
+		const eventLine = (event: Record<string, unknown>) =>
+			JSON.stringify({ type: "stream_event", event });
+		const deltaLine = (text: string) =>
+			eventLine({
+				type: "content_block_delta",
+				index: 0,
+				delta: { type: "text_delta", text },
+			});
+		const streamScript = (lines: readonly string[]) =>
+			`cat >/dev/null\ncat <<'EOF'\n${lines.join("\n")}\nEOF`;
+		const stream = (command: string, seen: string[] = []) =>
+			createClaudeCodeMessages({
+				oauthToken: "tok-1",
+				timeoutMs: 5000,
+				command,
+			}).stream(params, (text) => seen.push(text));
+
+		it("reports the text so far after every text delta and returns the result line as the response", async () => {
+			const { command } = await fakeClaude(
+				streamScript([
+					JSON.stringify({ type: "system", subtype: "init" }),
+					eventLine({ type: "message_start" }),
+					deltaLine("Hel"),
+					deltaLine("lo"),
+					JSON.stringify({ type: "assistant" }),
+					eventLine({ type: "message_stop" }),
+					resultJson({ result: "Hello" }),
+				]),
+			);
+			const seen: string[] = [];
+
+			const response = await stream(command, seen);
+
+			expect(seen).toEqual(["Hel", "Hello"]);
+			expect(response).toEqual({
+				content: [{ type: "text", text: "Hello" }],
+				stop_reason: "end_turn",
+				usage: {
+					input_tokens: 3,
+					output_tokens: 4,
+					cache_creation_input_tokens: 5,
+					cache_read_input_tokens: 6,
+				},
+			});
+		});
+
+		it("asks the CLI for partial messages as stream-json", async () => {
+			const { dir, command } = await fakeClaude(
+				`printf '%s\\n' "$@" >"$(dirname "$0")/args"\ncat >/dev/null\necho '${resultJson()}'`,
+			);
+
+			await stream(command);
+
+			expect((await readFile(join(dir, "args"), "utf8")).split("\n")).toEqual([
+				"-p",
+				"--output-format",
+				"stream-json",
+				"--verbose",
+				"--include-partial-messages",
+				"--no-session-persistence",
+				"--tools",
+				"",
+				"--model",
+				"claude-sonnet-5-5",
+				"--system-prompt",
+				"SYS",
+				"",
+			]);
+		});
+
+		it("puts a line together when it arrives in pieces", async () => {
+			const line = deltaLine("Hi");
+			const { command } = await fakeClaude(
+				`cat >/dev/null\nprintf '%s' '${line.slice(0, 20)}'\nsleep 0.2\nprintf '%s\\n' '${line.slice(20)}'\necho '${resultJson({ result: "Hi" })}'`,
+			);
+			const seen: string[] = [];
+
+			await stream(command, seen);
+
+			expect(seen).toEqual(["Hi"]);
+		});
+
+		it("waits for the newline before it counts a line, even when the line is already valid JSON", async () => {
+			const { command } = await fakeClaude(
+				`cat >/dev/null\nprintf '%s' '${deltaLine("Hi")}'\nsleep 0.2\nprintf '\\n'\necho '${resultJson({ result: "Hi" })}'`,
+			);
+			const seen: string[] = [];
+
+			await stream(command, seen);
+
+			expect(seen).toEqual(["Hi"]);
+		});
+
+		it("ignores deltas that are not text and lines that are not JSON", async () => {
+			const { command } = await fakeClaude(
+				streamScript([
+					"not json at all",
+					eventLine({
+						type: "content_block_delta",
+						index: 0,
+						delta: { type: "thinking_delta", thinking: "hmm" },
+					}),
+					eventLine({
+						type: "content_block_delta",
+						index: 0,
+						delta: { type: "text_delta" },
+					}),
+					deltaLine("ok"),
+					resultJson({ result: "ok" }),
+				]),
+			);
+			const seen: string[] = [];
+
+			await stream(command, seen);
+
+			expect(seen).toEqual(["ok"]);
+		});
+
+		it("throws the CLI's message when the result is an error", async () => {
+			const { command } = await fakeClaude(
+				streamScript([
+					deltaLine("par"),
+					resultJson({ is_error: true, result: "overloaded" }),
+				]),
+			);
+
+			await expect(stream(command)).rejects.toThrowError(
+				"Claude Code failed: overloaded",
+			);
+		});
+
+		it("throws when there is no result line", async () => {
+			const { command } = await fakeClaude(streamScript([deltaLine("par")]));
+
+			await expect(stream(command)).rejects.toThrowError(
+				/Claude Code returned unreadable output/,
+			);
+		});
+
+		it("throws with stderr and exit code when the process fails", async () => {
+			const { command } = await fakeClaude(
+				"cat >/dev/null\necho boom >&2\nexit 3",
+			);
+
+			await expect(stream(command)).rejects.toThrowError(
+				/^Claude Code exited with 3: boom$/,
+			);
+		});
+	});
+
 	it("maps the headless JSON result to a messages response", async () => {
 		const { command } = await fakeClaude(
 			`cat >/dev/null\necho '${resultJson()}'`,

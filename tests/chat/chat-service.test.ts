@@ -103,6 +103,25 @@ const setup = ({
 };
 
 describe("chat service", () => {
+	it("hands the text-so-far callback to Claude so the caller can follow the answer", async () => {
+		const { chat, complete } = setup();
+		const onText = vi.fn();
+
+		await chat.reply({ userId: 1, text: "hi", onText });
+
+		expect(complete).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ onText }),
+		);
+	});
+
+	it("does not ask Claude to stream when the caller gave no callback", async () => {
+		const { chat, lastRequest } = setup();
+
+		await chat.reply({ userId: 1, text: "hi" });
+
+		expect(lastRequest()).not.toHaveProperty("onText");
+	});
+
 	it("sends the system prompt and the user text, and returns the answer with usage", async () => {
 		const { chat, lastRequest } = setup();
 

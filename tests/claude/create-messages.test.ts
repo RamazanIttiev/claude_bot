@@ -9,6 +9,7 @@ const params = {
 	model: "claude-sonnet-5-5",
 	max_tokens: 10,
 	system: "SYS",
+	output_config: { effort: "low" as const },
 	messages: [{ role: "user" as const, content: "ping" }],
 };
 

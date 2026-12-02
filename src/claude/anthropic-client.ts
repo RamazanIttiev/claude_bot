@@ -21,5 +21,10 @@ export const createAnthropicMessages = ({
 	return {
 		create: (params) =>
 			sdk.messages.create({ ...params, messages: [...params.messages] }),
+		stream: (params, onText) =>
+			sdk.messages
+				.stream({ ...params, messages: [...params.messages] })
+				.on("text", (_delta, textSoFar) => onText(textSoFar))
+				.finalMessage(),
 	};
 };
