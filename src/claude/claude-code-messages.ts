@@ -1,7 +1,12 @@
 import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
 import { z } from "zod";
-import type { ChatMessage, MessagesApi } from "./claude-client.js";
+import type {
+	ChatMessage,
+	MessagesApi,
+	MessagesParams,
+	MessagesResponse,
+} from "./claude-client.js";
 
 const cliResult = z.object({
 	is_error: z.boolean(),
@@ -17,6 +22,40 @@ const cliResult = z.object({
 
 type CliResult = z.infer<typeof cliResult>;
 
+const textDeltaLine = z.object({
+	type: z.literal("stream_event"),
+	event: z.object({
+		type: z.literal("content_block_delta"),
+		delta: z.object({ type: z.literal("text_delta"), text: z.string() }),
+	}),
+});
+
+const parseJson = (line: string): { readonly value: unknown } => {
+	try {
+		return { value: JSON.parse(line) };
+	} catch {
+		return { value: undefined };
+	}
+};
+
+const textDeltaOf = (line: string): string | undefined => {
+	const parsed = textDeltaLine.safeParse(parseJson(line).value);
+	return parsed.success ? parsed.data.event.delta.text : undefined;
+};
+
+const JSON_OUTPUT = ["--output-format", "json"] as const;
+const STREAM_OUTPUT = [
+	"--output-format",
+	"stream-json",
+	"--verbose",
+	"--include-partial-messages",
+] as const;
+
+const lastLine = (stdout: string): string => {
+	const trimmed = stdout.trimEnd();
+	return trimmed.slice(trimmed.lastIndexOf("\n") + 1);
+};
+
 const ROLE_LABEL = { user: "User", assistant: "Assistant" } as const;
 
 const toTranscript = (messages: readonly ChatMessage[]): string =>
@@ -30,12 +69,14 @@ const run = ({
 	input,
 	token,
 	timeoutMs,
+	onStdout,
 }: {
 	readonly command: string;
 	readonly args: readonly string[];
 	readonly input: string;
 	readonly token: string;
 	readonly timeoutMs: number;
+	readonly onStdout?: (chunk: string) => void;
 }): Promise<string> =>
 	new Promise((resolve, reject) => {
 		const { ANTHROPIC_API_KEY: _omitted, ...inherited } = process.env;
@@ -65,6 +106,10 @@ const run = ({
 				);
 			},
 		);
+		if (onStdout) {
+			child.stdout?.setEncoding("utf8");
+			child.stdout?.on("data", onStdout);
+		}
 		child.stdin?.end(input);
 	});
 
@@ -84,14 +129,23 @@ export const createClaudeCodeMessages = ({
 	readonly oauthToken: string;
 	readonly timeoutMs: number;
 	readonly command?: string;
-}): MessagesApi => ({
-	create: async ({ model, system, messages }) => {
+}): MessagesApi => {
+	const ask = async ({
+		params: { model, system, messages },
+		output,
+		resultOf,
+		onStdout,
+	}: {
+		readonly params: MessagesParams;
+		readonly output: readonly string[];
+		readonly resultOf: (stdout: string) => string;
+		readonly onStdout?: (chunk: string) => void;
+	}): Promise<MessagesResponse> => {
 		const stdout = await run({
 			command,
 			args: [
 				"-p",
-				"--output-format",
-				"json",
+				...output,
 				"--no-session-persistence",
 				"--tools",
 				"",
@@ -103,8 +157,9 @@ export const createClaudeCodeMessages = ({
 			input: toTranscript(messages),
 			token: oauthToken,
 			timeoutMs,
+			...(onStdout && { onStdout }),
 		});
-		const parsed = parseResult(stdout);
+		const parsed = parseResult(resultOf(stdout));
 		if (parsed.is_error)
 			throw new Error(`Claude Code failed: ${parsed.result}`);
 		return {
@@ -118,5 +173,28 @@ export const createClaudeCodeMessages = ({
 				cache_read_input_tokens: parsed.usage.cache_read_input_tokens ?? 0,
 			},
 		};
-	},
-});
+	};
+	return {
+		create: (params) =>
+			ask({ params, output: JSON_OUTPUT, resultOf: (stdout) => stdout }),
+		stream: (params, onText) => {
+			const state = { pending: "", text: "" };
+			return ask({
+				params,
+				output: STREAM_OUTPUT,
+				resultOf: lastLine,
+				onStdout: (chunk) => {
+					const buffer = `${state.pending}${chunk}`;
+					const cut = buffer.lastIndexOf("\n") + 1;
+					state.pending = buffer.slice(cut);
+					for (const line of buffer.slice(0, cut).split("\n")) {
+						const delta = textDeltaOf(line);
+						if (delta === undefined) continue;
+						state.text += delta;
+						onText(state.text);
+					}
+				},
+			});
+		},
+	};
+};

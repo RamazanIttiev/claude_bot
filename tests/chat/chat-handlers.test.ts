@@ -4,8 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { BotInfo } from "../../src/bot/create-bot.js";
 import {
 	createChatHandlers,
+	DRAFT_PLACEHOLDER,
 	ERROR_MESSAGE,
-	LOADING_MESSAGE,
 	tooLongMessage,
 	topUpNeededMessage,
 	UNLIMITED_MESSAGE,
@@ -62,8 +62,6 @@ const usage = {
 	cacheReadInputTokens: 0,
 };
 
-const LOADING_ID = 500;
-
 type Failing = ReadonlySet<string>;
 
 const setup = ({
@@ -71,6 +69,8 @@ const setup = ({
 	failing = new Set<string>(),
 	replyError,
 	topUpError,
+	whileReplying,
+	holdDrafts,
 	usageResult = {
 		kind: "quota",
 		used: 1,
@@ -84,9 +84,21 @@ const setup = ({
 	readonly failing?: Failing;
 	readonly replyError?: Error;
 	readonly topUpError?: Error;
+	readonly whileReplying?: (control: {
+		readonly onText: (textSoFar: string) => void;
+		readonly tick: (milliseconds: number) => void;
+	}) => Promise<void>;
+	readonly holdDrafts?: Promise<void>;
 } = {}) => {
+	const time = { now: Date.parse("2026-12-02T10:00:00Z") };
 	const chat: ChatService = {
-		reply: vi.fn(async () => {
+		reply: vi.fn(async ({ onText }) => {
+			await whileReplying?.({
+				onText: onText ?? (() => undefined),
+				tick: (milliseconds) => {
+					time.now += milliseconds;
+				},
+			});
 			if (replyError) throw replyError;
 			return result;
 		}),
@@ -97,18 +109,16 @@ const setup = ({
 	const bot = new Bot<Context>("123:abc", { botInfo });
 	bot.api.config.use(async (_prev, method, payload) => {
 		sent.push({ method, payload: { ...payload } });
+		if (method === "sendMessageDraft") await holdDrafts;
 		if (failing.has(method))
 			return {
 				ok: false as const,
 				error_code: 400,
 				description: "Bad Request: message to edit not found",
 			};
-		const sends = sent.filter((call) => call.method === "sendMessage").length;
 		return {
 			ok: true as const,
-			result: (method === "sendMessage"
-				? { message_id: LOADING_ID + sends - 1 }
-				: true) as never,
+			result: (method === "sendMessage" ? { message_id: 500 } : true) as never,
 		};
 	});
 	const topUp = vi.fn(async (_ctx: Context) => {
@@ -118,7 +128,7 @@ const setup = ({
 		createChatHandlers({
 			chat,
 			topUp,
-			clock: () => new Date("2026-12-02T10:00:00Z"),
+			clock: () => new Date(time.now),
 			paidModel: "claude-sonnet-5-5",
 			freeModel: "claude-haiku-5-5",
 		}),
@@ -230,68 +240,148 @@ describe("/account", () => {
 	});
 });
 
+const messagesSent = (
+	sent: readonly { method: string; payload: Record<string, unknown> }[],
+) => sent.filter((call) => call.method === "sendMessage");
+
 describe("chat handlers", () => {
-	it("has user-facing texts for loading and failure", () => {
-		expect(LOADING_MESSAGE).toBe("Thinking…");
+	it("has a user-facing text for failure", () => {
 		expect(ERROR_MESSAGE).toBe("Something went wrong. Please try again.");
 	});
 
-	it("shows a loading message, then replaces it with Claude's reply", async () => {
+	it("shows three dots as the placeholder draft", () => {
+		expect(DRAFT_PLACEHOLDER).toBe("...");
+	});
+
+	it("shows the typing indicator before anything else", async () => {
+		const { bot, sent } = setup();
+
+		await bot.handleUpdate(textUpdate("hi there", 7));
+
+		expect(sent[0]).toEqual({
+			method: "sendChatAction",
+			payload: { chat_id: 7, action: "typing" },
+		});
+	});
+
+	it("still answers when the typing indicator is refused", async () => {
+		const { bot, sent } = setup({ failing: new Set(["sendChatAction"]) });
+
+		await bot.handleUpdate(textUpdate("hi", 7));
+
+		expect(messagesSent(sent).map((call) => call.payload.text)).toEqual([
+			"hello",
+		]);
+	});
+
+	it("shows the placeholder draft, then sends Claude's reply as a message", async () => {
 		const { bot, chat, sent } = setup();
 
 		await bot.handleUpdate(textUpdate("hi there", 7));
 
-		expect(chat.reply).toHaveBeenCalledWith({ userId: 7, text: "hi there" });
+		expect(chat.reply).toHaveBeenCalledWith({
+			userId: 7,
+			text: "hi there",
+			onText: expect.any(Function),
+		});
 		expect(sent).toEqual([
 			{
-				method: "sendMessage",
-				payload: expect.objectContaining({
-					chat_id: 7,
-					text: LOADING_MESSAGE,
-				}),
+				method: "sendChatAction",
+				payload: { chat_id: 7, action: "typing" },
 			},
 			{
-				method: "editMessageText",
-				payload: expect.objectContaining({
-					chat_id: 7,
-					message_id: LOADING_ID,
-					text: "hello",
-				}),
+				method: "sendMessageDraft",
+				payload: { chat_id: 7, draft_id: 10, text: DRAFT_PLACEHOLDER },
+			},
+			{
+				method: "sendMessage",
+				payload: expect.objectContaining({ chat_id: 7, text: "hello" }),
 			},
 		]);
 	});
 
-	it("splits a long reply: first piece replaces the loading message, the rest follow in order", async () => {
+	it("streams the answer into the draft as it arrives, at most once a second, keeping the draft id", async () => {
+		const { bot, sent } = setup({
+			whileReplying: async ({ onText, tick }) => {
+				const sendsFinish = () =>
+					new Promise((resolve) => setTimeout(resolve, 10));
+				onText("Hel");
+				await sendsFinish();
+				tick(400);
+				onText("Hello wor");
+				await sendsFinish();
+				tick(600);
+				onText("Hello world");
+			},
+		});
+
+		await bot.handleUpdate(textUpdate("hi", 7));
+
+		expect(
+			sent
+				.filter((call) => call.method === "sendMessageDraft")
+				.map((call) => call.payload),
+		).toEqual([
+			{ chat_id: 7, draft_id: 10, text: DRAFT_PLACEHOLDER },
+			{ chat_id: 7, draft_id: 10, text: "Hel" },
+			{ chat_id: 7, draft_id: 10, text: "Hello world" },
+		]);
+	});
+
+	it("sends the final reply only after the last draft has gone out", async () => {
+		let release: () => void = () => undefined;
+		const holdDrafts = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const { bot, sent } = setup({
+			holdDrafts,
+			whileReplying: async ({ onText }) => onText("Hel"),
+		});
+
+		const handling = bot.handleUpdate(textUpdate("hi", 7));
+		await vi.waitFor(() => expect(methods(sent)).toContain("sendMessageDraft"));
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(messagesSent(sent)).toEqual([]);
+
+		release();
+		await handling;
+		expect(methods(sent).at(-1)).toBe("sendMessage");
+	});
+
+	it("still answers when drafts are refused", async () => {
+		const { bot, sent } = setup({
+			failing: new Set(["sendMessageDraft"]),
+			whileReplying: async ({ onText }) => onText("Hel"),
+		});
+
+		await bot.handleUpdate(textUpdate("hi", 7));
+
+		expect(messagesSent(sent).map((call) => call.payload.text)).toEqual([
+			"hello",
+		]);
+	});
+
+	it("splits a long reply into messages sent in order", async () => {
 		const text = `${"a".repeat(4000)}\n\n${"b".repeat(4000)}\n\n${"c".repeat(100)}`;
 		const { bot, sent } = setup({ result: { kind: "reply", text, usage } });
 
 		await bot.handleUpdate(textUpdate("go"));
 
-		expect(methods(sent)).toEqual([
-			"sendMessage",
-			"editMessageText",
-			"sendMessage",
-			"sendMessage",
-		]);
-		expect(sent.slice(1).map((call) => call.payload.text)).toEqual([
+		expect(messagesSent(sent).map((call) => call.payload.text)).toEqual([
 			"a".repeat(4000),
 			"b".repeat(4000),
 			"c".repeat(100),
 		]);
 	});
 
-	it("tells the user when the message is too long, in place of the loading message", async () => {
+	it("tells the user when the message is too long", async () => {
 		const { bot, sent } = setup({ result: { kind: "too_long", maxChars: 50 } });
 
 		await bot.handleUpdate(textUpdate("x"));
 
-		expect(methods(sent)).toEqual(["sendMessage", "editMessageText"]);
-		expect(sent[1]?.payload).toEqual(
-			expect.objectContaining({
-				message_id: LOADING_ID,
-				text: tooLongMessage(50),
-			}),
-		);
+		expect(messagesSent(sent).map((call) => call.payload.text)).toEqual([
+			tooLongMessage(50),
+		]);
 		expect(tooLongMessage(50)).toContain("50");
 	});
 
@@ -303,12 +393,12 @@ describe("chat handlers", () => {
 
 		await bot.handleUpdate(textUpdate("x"));
 
-		expect(sent[1]?.payload.text).toBe(
+		expect(messagesSent(sent)[0]?.payload.text).toBe(
 			"You have used all 50 free requests for this week and your balance is empty. Choose a top-up below to continue. Free requests renew on 2026-12-07 at 00:00 UTC.",
 		);
 		expect(topUp).toHaveBeenCalledOnce();
 		expect(topUpNeededMessage({ limit: 50, resetsAt })).toBe(
-			sent[1]?.payload.text,
+			messagesSent(sent)[0]?.payload.text,
 		);
 	});
 
@@ -323,8 +413,7 @@ describe("chat handlers", () => {
 
 		await bot.handleUpdate(textUpdate("x"));
 
-		expect(sent.map((call) => call.payload.text)).toEqual([
-			"Thinking…",
+		expect(messagesSent(sent).map((call) => call.payload.text)).toEqual([
 			expect.stringContaining("balance is empty"),
 			"INVOICES",
 		]);
@@ -349,25 +438,22 @@ describe("chat handlers", () => {
 
 		await bot.handleUpdate(textUpdate("x"));
 
-		expect(methods(sent)).toEqual(["sendMessage", "editMessageText"]);
-		expect(sent[1]?.payload.text).toBe("I can't help with that request.");
+		expect(messagesSent(sent).map((call) => call.payload.text)).toEqual([
+			"I can't help with that request.",
+		]);
 	});
 
-	it("tells the user when Claude declined, in place of the loading message", async () => {
+	it("tells the user when Claude declined", async () => {
 		const { bot, sent } = setup({ result: { kind: "declined" } });
 
 		await bot.handleUpdate(textUpdate("x"));
 
-		expect(methods(sent)).toEqual(["sendMessage", "editMessageText"]);
-		expect(sent[1]?.payload).toEqual(
-			expect.objectContaining({
-				message_id: LOADING_ID,
-				text: "I can't help with that request.",
-			}),
-		);
+		expect(messagesSent(sent).map((call) => call.payload.text)).toEqual([
+			"I can't help with that request.",
+		]);
 	});
 
-	it("resolves the loading message with an error text when Claude fails, and still reports the error", async () => {
+	it("sends an error text when Claude fails, and still reports the error", async () => {
 		const failure = new Error("claude down");
 		const { bot, sent } = setup({ replyError: failure });
 
@@ -375,54 +461,20 @@ describe("chat handlers", () => {
 			error: failure,
 		});
 
-		expect(methods(sent)).toEqual(["sendMessage", "editMessageText"]);
-		expect(sent[1]?.payload).toEqual(
-			expect.objectContaining({
-				message_id: LOADING_ID,
-				text: ERROR_MESSAGE,
-			}),
-		);
+		expect(messagesSent(sent).map((call) => call.payload.text)).toEqual([
+			ERROR_MESSAGE,
+		]);
 	});
 
-	it("still reports the original Claude error when the error text cannot be shown", async () => {
+	it("still reports the original Claude error when the error text cannot be sent", async () => {
 		const failure = new Error("claude down");
 		const { bot } = setup({
 			replyError: failure,
-			failing: new Set(["editMessageText"]),
+			failing: new Set(["sendMessage"]),
 		});
 
 		await expect(bot.handleUpdate(textUpdate("x"))).rejects.toMatchObject({
 			error: failure,
-		});
-	});
-
-	it("deletes the loading message and sends the reply fresh when it cannot be edited", async () => {
-		const { bot, sent } = setup({ failing: new Set(["editMessageText"]) });
-
-		await bot.handleUpdate(textUpdate("x"));
-
-		expect(methods(sent)).toEqual([
-			"sendMessage",
-			"editMessageText",
-			"deleteMessage",
-			"sendMessage",
-		]);
-		expect(sent[2]?.payload).toEqual(
-			expect.objectContaining({ chat_id: 7, message_id: LOADING_ID }),
-		);
-		expect(sent[3]?.payload.text).toBe("hello");
-	});
-
-	it("still sends the reply when the loading message cannot be deleted either", async () => {
-		const { bot, sent } = setup({
-			failing: new Set(["editMessageText", "deleteMessage"]),
-		});
-
-		await bot.handleUpdate(textUpdate("x"));
-
-		expect(sent.at(-1)).toEqual({
-			method: "sendMessage",
-			payload: expect.objectContaining({ text: "hello" }),
 		});
 	});
 

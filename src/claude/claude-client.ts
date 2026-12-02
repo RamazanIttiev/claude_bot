@@ -11,6 +11,7 @@ export type CompletionRequest = {
 	readonly tier: Tier;
 	readonly system: string;
 	readonly messages: readonly ChatMessage[];
+	readonly onText?: (textSoFar: string) => void;
 };
 
 export type Usage = {
@@ -44,13 +45,20 @@ export type MessagesResponse = {
 	};
 };
 
+export type MessagesParams = {
+	readonly model: string;
+	readonly max_tokens: number;
+	readonly system: string;
+	readonly messages: readonly ChatMessage[];
+	readonly output_config: { readonly effort: "low" };
+};
+
 export type MessagesApi = {
-	create(params: {
-		readonly model: string;
-		readonly max_tokens: number;
-		readonly system: string;
-		readonly messages: readonly ChatMessage[];
-	}): Promise<MessagesResponse>;
+	create(params: MessagesParams): Promise<MessagesResponse>;
+	stream(
+		params: MessagesParams,
+		onText: (textSoFar: string) => void,
+	): Promise<MessagesResponse>;
 };
 
 export const createClaudeClient = ({
@@ -62,13 +70,17 @@ export const createClaudeClient = ({
 	readonly models: Record<Tier, string>;
 	readonly maxOutputTokens: number;
 }): ClaudeClient => ({
-	complete: async ({ tier, system, messages: history }) => {
-		const response = await messages.create({
+	complete: async ({ tier, system, messages: history, onText }) => {
+		const params: MessagesParams = {
 			model: models[tier],
 			max_tokens: maxOutputTokens,
 			system,
 			messages: history,
-		});
+			output_config: { effort: "low" },
+		};
+		const response = onText
+			? await messages.stream(params, onText)
+			: await messages.create(params);
 		return {
 			text: response.content
 				.filter((block) => block.type === "text")

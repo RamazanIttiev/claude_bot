@@ -22,12 +22,17 @@ const response = (
 
 const setup = (reply: MessagesResponse = response()) => {
 	const create = vi.fn<MessagesApi["create"]>(async () => reply);
+	const stream = vi.fn<MessagesApi["stream"]>(async (_params, onText) => {
+		onText("Hi");
+		onText("Hi there");
+		return reply;
+	});
 	const client = createClaudeClient({
-		messages: { create },
+		messages: { create, stream },
 		models: { paid: "claude-sonnet-5-5", free: "claude-haiku-5-5" },
 		maxOutputTokens: 1000,
 	});
-	return { create, client };
+	return { create, stream, client };
 };
 
 const request: CompletionRequest = {
@@ -37,6 +42,48 @@ const request: CompletionRequest = {
 };
 
 describe("createClaudeClient", () => {
+	it("streams the reply when the caller wants to follow the text, and does not make a second request", async () => {
+		const { create, stream, client } = setup();
+		const seen: string[] = [];
+
+		const reply = await client.complete({
+			...request,
+			onText: (text) => seen.push(text),
+		});
+
+		expect(stream).toHaveBeenCalledExactlyOnceWith(
+			{
+				model: "claude-sonnet-5-5",
+				max_tokens: 1000,
+				system: "Be kind.",
+				messages: [{ role: "user", content: "Hello" }],
+				output_config: { effort: "low" },
+			},
+			expect.any(Function),
+		);
+		expect(create).not.toHaveBeenCalled();
+		expect(seen).toEqual(["Hi", "Hi there"]);
+		expect(reply).toEqual({
+			text: "Hi there",
+			stopReason: "end_turn",
+			usage: {
+				inputTokens: 10,
+				outputTokens: 5,
+				cacheCreationInputTokens: 3,
+				cacheReadInputTokens: 2,
+			},
+		});
+	});
+
+	it("does not stream when nobody follows the text", async () => {
+		const { create, stream, client } = setup();
+
+		await client.complete(request);
+
+		expect(create).toHaveBeenCalledOnce();
+		expect(stream).not.toHaveBeenCalled();
+	});
+
 	it("sends the paid model, token cap, system prompt and messages", async () => {
 		const { create, client } = setup();
 
@@ -47,8 +94,22 @@ describe("createClaudeClient", () => {
 			max_tokens: 1000,
 			system: "Be kind.",
 			messages: [{ role: "user", content: "Hello" }],
+			output_config: { effort: "low" },
 		});
 	});
+
+	it.each(["paid", "free"] as const)(
+		"asks for low effort on a %s request, so the model does not think for seconds before the first word",
+		async (tier) => {
+			const { create, client } = setup();
+
+			await client.complete({ ...request, tier });
+
+			expect(create).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({ output_config: { effort: "low" } }),
+			);
+		},
+	);
 
 	it("sends the free model for a free request", async () => {
 		const { create, client } = setup();
@@ -153,11 +214,26 @@ describe("createClaudeClient", () => {
 			.fn<MessagesApi["create"]>()
 			.mockRejectedValue(new Error("down"));
 		const client = createClaudeClient({
-			messages: { create },
+			messages: { create, stream: vi.fn<MessagesApi["stream"]>() },
 			models: { paid: "m", free: "m" },
 			maxOutputTokens: 1,
 		});
 
 		await expect(client.complete(request)).rejects.toThrowError("down");
+	});
+
+	it("lets streaming errors reach the caller", async () => {
+		const stream = vi
+			.fn<MessagesApi["stream"]>()
+			.mockRejectedValue(new Error("cut off"));
+		const client = createClaudeClient({
+			messages: { create: vi.fn<MessagesApi["create"]>(), stream },
+			models: { paid: "m", free: "m" },
+			maxOutputTokens: 1,
+		});
+
+		await expect(
+			client.complete({ ...request, onText: () => undefined }),
+		).rejects.toThrowError("cut off");
 	});
 });

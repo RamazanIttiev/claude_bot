@@ -1,12 +1,14 @@
 import { Composer, type Context, type Filter } from "grammy";
 import { messages } from "../messages/catalog.js";
 import type { ChatService, ReplyResult } from "./chat-service.js";
+import { createDraftStream } from "./draft-stream.js";
 import { splitMessage } from "./split-message.js";
 import { statusMessage } from "./status-message.js";
 
 export const CLEARED_MESSAGE = "Conversation cleared.";
 export const DECLINED_MESSAGE = "I can't help with that request.";
-export const LOADING_MESSAGE = "Thinking…";
+export const DRAFT_PLACEHOLDER = "...";
+export const DRAFT_INTERVAL_MS = 1000;
 export const ERROR_MESSAGE = "Something went wrong. Please try again.";
 export const tooLongMessage = (maxChars: number): string =>
 	`Your message is too long. The limit is ${maxChars} characters.`;
@@ -68,25 +70,35 @@ export const createChatHandlers = ({
 
 	texts.use(async (ctx) => {
 		if (ctx.message.text.startsWith("/")) return;
-		const chatId = ctx.chat.id;
-		const loading = await ctx.reply(LOADING_MESSAGE);
-		const edit = (text: string) =>
-			ctx.api.editMessageText(chatId, loading.message_id, text);
+		const sendDraft = (text: string) =>
+			ctx.api.sendMessageDraft(ctx.chat.id, ctx.message.message_id, text);
+		const typing = ctx.api
+			.sendChatAction(ctx.chat.id, "typing")
+			.catch(() => undefined);
+		const placeholder = sendDraft(DRAFT_PLACEHOLDER).catch(() => undefined);
+		const draft = createDraftStream({
+			send: (text) => placeholder.then(() => sendDraft(text)),
+			now: () => clock().getTime(),
+			intervalMs: DRAFT_INTERVAL_MS,
+		});
+		const finishDrafts = () =>
+			Promise.all([draft.settle(), placeholder, typing]);
 		const result = await chat
-			.reply({ userId: ctx.from.id, text: ctx.message.text })
+			.reply({
+				userId: ctx.from.id,
+				text: ctx.message.text,
+				onText: draft.push,
+			})
 			.catch(async (error: unknown) => {
-				await edit(ERROR_MESSAGE).catch(() => undefined);
+				await finishDrafts();
+				await ctx.reply(ERROR_MESSAGE).catch(() => undefined);
 				throw error;
 			});
+		await finishDrafts();
 		const [first = DECLINED_MESSAGE, ...rest] = splitMessage({
 			text: textOf(result),
 		});
-		await edit(first).catch(async () => {
-			await ctx.api
-				.deleteMessage(chatId, loading.message_id)
-				.catch(() => undefined);
-			await ctx.reply(first);
-		});
+		await ctx.reply(first);
 		for (const piece of rest) await ctx.reply(piece);
 		if (result.kind === "top_up_needed") await topUp(ctx);
 	});

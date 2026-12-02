@@ -28,7 +28,11 @@ export type UsageResult =
 
 export type ChatService = {
 	usage(userId: number): Promise<UsageResult>;
-	reply(input: { userId: number; text: string }): Promise<ReplyResult>;
+	reply(input: {
+		userId: number;
+		text: string;
+		onText?: (textSoFar: string) => void;
+	}): Promise<ReplyResult>;
 	clear(userId: number): Promise<void>;
 };
 
@@ -83,7 +87,7 @@ export const createChatService = ({
 		return { kind: "top_up_needed", ...window };
 	};
 	return {
-		reply: async ({ userId, text }) => {
+		reply: async ({ userId, text, onText }) => {
 			if (text.length > maxInputChars)
 				return { kind: "too_long", maxChars: maxInputChars };
 			const route = await tierFor(userId);
@@ -98,6 +102,7 @@ export const createChatService = ({
 					[...stored, question],
 					tier === "free" ? freeHistoryMaxMessages : historyMaxMessages,
 				),
+				...(onText && { onText }),
 			});
 			await billing.record({
 				userId,

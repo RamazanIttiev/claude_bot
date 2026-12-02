@@ -227,6 +227,7 @@ describe("BotModule", () => {
 				tier: "paid",
 				system: "SYS",
 				messages: [{ role: "user", content: "hello claude" }],
+				onText: expect.any(Function),
 			});
 			expect(lastText()).toBe("from claude");
 			expect(
@@ -277,7 +278,7 @@ describe("BotModule", () => {
 			expect(
 				sent.find(
 					(call) =>
-						call.method === "editMessageText" &&
+						call.method === "sendMessage" &&
 						String(call.payload.text).includes(
 							"You have used all 2 free requests",
 						),
@@ -361,9 +362,14 @@ describe("BotModule", () => {
 				),
 			).toHaveLength(1);
 			expect(
-				sent.filter((call) => call.method === "editMessageText").at(-1)?.payload
-					.text,
-			).toContain("your balance is empty");
+				sent
+					.filter(
+						(call) =>
+							call.method === "sendMessage" &&
+							String(call.payload.text).includes("your balance is empty"),
+					)
+					.at(-1),
+			).toBeDefined();
 			expect((await balances(dataSource))[0]?.credits).toBe(0n);
 			await moduleRef.close();
 		});
